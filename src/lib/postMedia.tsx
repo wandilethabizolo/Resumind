@@ -319,7 +319,10 @@ function downloadPostAsText(post: FeedPost) {
 
 export const PostDownloadMenu: React.FC<{
   post: FeedPost;
-}> = ({ post }) => {
+  fullWidth?: boolean;
+  menuAlign?: 'left' | 'center' | 'right';
+  onActionClick?: () => void;
+}> = ({ post, fullWidth = false, menuAlign = 'right', onActionClick }) => {
   const { getAuthHeaders } = useAuth();
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -405,22 +408,37 @@ export const PostDownloadMenu: React.FC<{
     markDone('Saved');
   };
 
+  const menuPosClass =
+    menuAlign === 'left'
+      ? 'left-0'
+      : menuAlign === 'center'
+      ? 'left-1/2 -translate-x-1/2'
+      : 'right-0';
+
   return (
-    <div ref={wrapRef} className="relative inline-flex items-center">
+    <div ref={wrapRef} className={`relative inline-flex h-8 items-center ${fullWidth ? 'w-full' : ''}`}>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
+        onClick={() => {
+          onActionClick?.();
+          setOpen((v) => !v);
+        }}
         disabled={busy}
-        className={`inline-flex items-center gap-1.5 font-medium transition-colors ${
+        title="Download post"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:px-2.5 sm:text-xs dark:hover:bg-slate-800 ${
+          fullWidth ? 'w-full' : ''
+        } ${
           statusLabel === 'Saved'
             ? 'text-[#0F5C4D] dark:text-emerald-400'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
         }`}
       >
         {statusLabel === 'Saved' ? (
-          <Check className="h-3.5 w-3.5" />
+          <Check className="h-3.5 w-3.5 shrink-0" />
         ) : (
-          <Download className="h-3.5 w-3.5" />
+          <Download className="h-3.5 w-3.5 shrink-0" />
         )}
         <span>{busy ? 'Saving...' : statusLabel || 'Download'}</span>
       </button>
@@ -428,7 +446,7 @@ export const PostDownloadMenu: React.FC<{
       {open && (
         <div
           role="menu"
-          className="absolute bottom-full right-0 z-30 mb-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className={`absolute bottom-full ${menuPosClass} z-30 mb-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900`}
         >
           {post.videoUrl && (
             <button
@@ -479,7 +497,10 @@ export const PostDownloadMenu: React.FC<{
 export const PostShareMenu: React.FC<{
   post: FeedPost;
   onRepost?: (post: FeedPost) => Promise<void> | void;
-}> = ({ post, onRepost }) => {
+  fullWidth?: boolean;
+  menuAlign?: 'left' | 'center' | 'right';
+  onActionClick?: () => void;
+}> = ({ post, onRepost, fullWidth = false, menuAlign = 'center', onActionClick }) => {
   const [open, setOpen] = useState(false);
   const [feedback, setFeedback] = useState('');
   const wrapRef = useRef<HTMLDivElement | null>(null);
@@ -547,25 +568,44 @@ export const PostShareMenu: React.FC<{
     showFeedback('Reposted');
   };
 
+  const menuPosClass =
+    menuAlign === 'left'
+      ? 'left-0'
+      : menuAlign === 'center'
+      ? 'left-1/2 -translate-x-1/2'
+      : 'right-0';
+
   return (
-    <div ref={wrapRef} className="relative inline-flex items-center">
+    <div ref={wrapRef} className={`relative inline-flex h-8 items-center ${fullWidth ? 'w-full' : ''}`}>
       <button
         type="button"
-        onClick={() => setOpen((v) => !v)}
-        className={`inline-flex items-center gap-1.5 font-medium transition-colors ${
+        onClick={() => {
+          onActionClick?.();
+          setOpen((v) => !v);
+        }}
+        title="Share post"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:px-2.5 sm:text-xs dark:hover:bg-slate-800 ${
+          fullWidth ? 'w-full' : ''
+        } ${
           feedback
             ? 'text-[#0F5C4D] dark:text-emerald-400'
             : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
         }`}
       >
-        {feedback ? <Check className="h-3.5 w-3.5" /> : <Share2 className="h-3.5 w-3.5" />}
+        {feedback ? (
+          <Check className="h-3.5 w-3.5 shrink-0" />
+        ) : (
+          <Share2 className="h-3.5 w-3.5 shrink-0" />
+        )}
         <span>{feedback || 'Share'}</span>
       </button>
 
       {open && (
         <div
           role="menu"
-          className="absolute bottom-full left-0 z-30 mb-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900"
+          className={`absolute bottom-full ${menuPosClass} z-30 mb-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900`}
         >
           <button
             type="button"

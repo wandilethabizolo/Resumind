@@ -1,26 +1,21 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Award,
-  Bookmark,
   CheckCircle2,
   Edit3,
   Film,
   Flag,
   Heart,
   ImagePlus,
-  MessageSquare,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import {
-  AuthenticatedPostVideo,
-  PostDownloadMenu,
-  PostShareMenu,
-} from '../lib/postMedia';
+import { AuthenticatedPostVideo } from '../lib/postMedia';
 import { AppTab, FeedPost, ReactionType } from '../types';
+import { PostActionBar } from './PostActionBar';
+import { PostAnalyticsModal, PostViewTracker } from './PostAnalyticsModal';
 import { PostModal } from './PostModal';
-import { PostReactionButton, ReactionSummary } from './ReactionPicker';
 import { ReportModal } from './ReportModal';
 
 interface CommentRow {
@@ -77,7 +72,30 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
   const [commentInput, setCommentInput] = useState<Record<number, string>>({});
   const [replyParentId, setReplyParentId] = useState<number | null>(null);
   const [reportTarget, setReportTarget] = useState<{ id: number; label: string } | null>(null);
+  const [analyticsPostId, setAnalyticsPostId] = useState<number | null>(null);
   const [error, setError] = useState('');
+  const trackedViewsRef = useRef<Set<number>>(new Set());
+
+  const trackPostEvent = useCallback(
+    (postId: number, event: 'view' | 'click') => {
+      if (event === 'view') {
+        if (trackedViewsRef.current.has(postId)) return;
+        trackedViewsRef.current.add(postId);
+      }
+      apiFetch(`/api/feed/${postId}/track`, {
+        method: 'POST',
+        body: JSON.stringify({ event }),
+      }).catch(() => {});
+    },
+    [apiFetch]
+  );
+
+  const handleTrackView = useCallback(
+    (postId: number) => {
+      trackPostEvent(postId, 'view');
+    },
+    [trackPostEvent]
+  );
 
   const loadFeed = useCallback(
     async (offset = 0, append = false) => {
@@ -367,6 +385,13 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                 className="font-medium text-slate-700 hover:underline dark:text-slate-300"
               >
                 {savedOnly ? 'All Posts' : 'Saved Posts'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate('coach')}
+                className="font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+              >
+                AI Job Coach
               </button>
               <button
                 type="button"
@@ -675,12 +700,19 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                     </div>
                   </div>
 
-                  <p className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                  <PostViewTracker postId={post.id} onViewed={handleTrackView} />
+                  <p
+                    onClick={() => trackPostEvent(post.id, 'click')}
+                    className="mt-3 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-slate-200"
+                  >
                     {post.content}
                   </p>
 
                   {post.imageUrl && (
-                    <div className="mt-3 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div
+                      onClick={() => trackPostEvent(post.id, 'click')}
+                      className="mt-3 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800"
+                    >
                       <img
                         src={post.imageUrl}
                         alt="Post attachment"
@@ -691,51 +723,25 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
                   )}
 
                   {post.videoUrl && (
-                    <AuthenticatedPostVideo
-                      videoUrl={post.videoUrl}
-                      durationSeconds={post.videoDurationSeconds}
-                    />
+                    <div onClick={() => trackPostEvent(post.id, 'click')}>
+                      <AuthenticatedPostVideo
+                        videoUrl={post.videoUrl}
+                        durationSeconds={post.videoDurationSeconds}
+                      />
+                    </div>
                   )}
 
-                  <ReactionSummary
-                    reactionCount={post.reactionCount}
-                    reactionBreakdown={post.reactionBreakdown}
+                  <PostActionBar
+                    post={post}
+                    isOwn={isOwn}
+                    commentsOpen={openCommentsPostId === post.id}
+                    onReact={handleReaction}
+                    onToggleComments={toggleComments}
+                    onRepost={handleRepost}
+                    onSave={handleSave}
+                    onOpenAnalytics={setAnalyticsPostId}
+                    onTrackClick={(id) => trackPostEvent(id, 'click')}
                   />
-
-                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-2.5 text-xs dark:border-slate-800">
-                    <div className="flex flex-wrap items-center gap-3 sm:gap-4">
-                      <PostReactionButton
-                        userReaction={post.userReaction}
-                        reactionCount={post.reactionCount}
-                        onReact={(type) => handleReaction(post.id, type)}
-                      />
-                      <button
-                        type="button"
-                        onClick={() => toggleComments(post.id)}
-                        className="inline-flex items-center gap-1.5 font-medium text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white"
-                      >
-                        <MessageSquare className="h-3.5 w-3.5" />
-                        <span className="font-mono tabular-nums">{post.commentCount}</span>
-                        <span>Comments</span>
-                      </button>
-                      <PostShareMenu post={post} onRepost={handleRepost} />
-                    </div>
-                    <div className="flex items-center gap-3">
-                      <PostDownloadMenu post={post} />
-                      <button
-                        type="button"
-                        onClick={() => handleSave(post.id)}
-                        className={`inline-flex items-center gap-1 font-medium ${
-                          post.isSaved
-                            ? 'text-[#0F5C4D] dark:text-emerald-400'
-                            : 'text-slate-500 hover:text-slate-900 dark:text-slate-400'
-                        }`}
-                      >
-                        <Bookmark className={`h-3.5 w-3.5 ${post.isSaved ? 'fill-current' : ''}`} />
-                        <span>{post.isSaved ? 'Saved' : 'Save'}</span>
-                      </button>
-                    </div>
-                  </div>
 
                   {openCommentsPostId === post.id && (
                     <div className="mt-3 space-y-3 border-t border-slate-200 pt-3 dark:border-slate-800">
@@ -872,6 +878,8 @@ export const HomeFeed: React.FC<HomeFeedProps> = ({
           onClose={() => setReportTarget(null)}
         />
       )}
+
+      <PostAnalyticsModal postId={analyticsPostId} onClose={() => setAnalyticsPostId(null)} />
     </div>
   );
 };

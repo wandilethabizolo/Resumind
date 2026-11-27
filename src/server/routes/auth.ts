@@ -15,8 +15,10 @@ import {
   sessions,
   users,
 } from '../../db/schema.ts';
+import { z } from 'zod';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import { getClientIp, recordAuditEvent } from '../services/audit.ts';
+import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from '../services/totp.ts';
 
 const router = Router();
 
@@ -264,6 +266,97 @@ router.get('/export', requireAuth, async (req: AuthRequest, res) => {
     applications: userApps,
     cvDocuments: userCvs,
   });
+});
+
+router.post('/mfa/setup', requireAuth, async (req: AuthRequest, res) => {
+  const dbUser = req.dbUser!;
+  const secret = generateTotpSecret();
+  await runQuery('auth.mfaSetup', () =>
+    db
+      .update(users)
+      .set({ mfaSecret: secret, mfaEnabled: false, updatedAt: new Date() })
+      .where(eq(users.id, dbUser.id))
+  );
+  const otpauthUri = buildOtpAuthUri(dbUser.email, secret);
+  res.json({ secret, otpauthUri });
+});
+
+router.post('/mfa/verify', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({ code: z.string().min(6).max(12) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Enter the 6-digit verification code from your authenticator app.' });
+  }
+
+  const dbUser = req.dbUser!;
+  if (!dbUser.mfaSecret) {
+    return res.status(400).json({ error: 'Initialize 2FA setup before verifying a code.' });
+  }
+
+  if (!verifyTotpCode(dbUser.mfaSecret, parsed.data.code)) {
+    return res.status(400).json({ error: 'Invalid verification code. Check your authenticator clock and try again.' });
+  }
+
+  await runQuery('auth.mfaEnable', () =>
+    db
+      .update(users)
+      .set({ mfaEnabled: true, updatedAt: new Date() })
+      .where(eq(users.id, dbUser.id))
+  );
+
+  const sessionKey = req.headers['x-session-key'];
+  if (typeof sessionKey === 'string' && sessionKey.length > 8) {
+    await runQuery('auth.mfaSessionVerify', () =>
+      db
+        .update(sessions)
+        .set({ mfaVerified: true })
+        .where(and(eq(sessions.sessionKey, sessionKey), eq(sessions.userId, dbUser.id)))
+    );
+  }
+
+  await recordAuditEvent({
+    actorId: dbUser.id,
+    action: 'user.mfa_enabled',
+    targetType: 'user',
+    targetId: dbUser.id,
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ mfaEnabled: true });
+});
+
+router.post('/mfa/disable', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({ code: z.string().min(6).max(12) });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Enter your current 6-digit authenticator code to disable 2FA.' });
+  }
+
+  const dbUser = req.dbUser!;
+  if (!dbUser.mfaEnabled || !dbUser.mfaSecret) {
+    return res.status(400).json({ error: 'Two-factor authentication is not enabled.' });
+  }
+
+  if (!verifyTotpCode(dbUser.mfaSecret, parsed.data.code)) {
+    return res.status(400).json({ error: 'Invalid 6-digit authenticator code.' });
+  }
+
+  await runQuery('auth.mfaDisable', () =>
+    db
+      .update(users)
+      .set({ mfaEnabled: false, mfaSecret: null, updatedAt: new Date() })
+      .where(eq(users.id, dbUser.id))
+  );
+
+  await recordAuditEvent({
+    actorId: dbUser.id,
+    action: 'user.mfa_disabled',
+    targetType: 'user',
+    targetId: dbUser.id,
+    ipAddress: getClientIp(req),
+  });
+
+  res.json({ mfaEnabled: false });
 });
 
 router.delete('/account', requireAuth, async (req: AuthRequest, res) => {

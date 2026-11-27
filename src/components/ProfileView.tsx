@@ -3,9 +3,14 @@ import {
   ArrowLeft,
   Camera,
   Check,
+  CheckCheck,
   Download,
   Edit3,
   ExternalLink,
+  EyeOff,
+  Flag,
+  Heart,
+  KeyRound,
   MapPin,
   MessageSquare,
   Plus,
@@ -18,14 +23,11 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { readAndCompressImage } from '../lib/imageUpload';
-import {
-  AuthenticatedPostVideo,
-  PostDownloadMenu,
-  PostShareMenu,
-} from '../lib/postMedia';
+import { AuthenticatedPostVideo } from '../lib/postMedia';
 import { EducationItem, ExperienceItem, FeedPost, ReactionType, UserProfile } from '../types';
+import { PostActionBar } from './PostActionBar';
+import { PostAnalyticsModal, PostViewTracker } from './PostAnalyticsModal';
 import { PostModal } from './PostModal';
-import { PostReactionButton, ReactionSummary } from './ReactionPicker';
 
 interface SessionRow {
   id: number;
@@ -35,6 +37,30 @@ interface SessionRow {
   revoked: boolean;
   lastActiveAt: string;
   isCurrent: boolean;
+}
+
+interface CommentRow {
+  id: number;
+  postId: number;
+  authorId: number;
+  authorName: string;
+  parentId: number | null;
+  content: string;
+  likesCount: number;
+  likedByMe: boolean;
+  createdAt: string;
+}
+
+interface ModerationReport {
+  id: number;
+  targetType: string;
+  targetId: number;
+  reason: string;
+  details: string;
+  status: 'open' | 'resolved' | 'dismissed';
+  reporterName: string;
+  reporterEmail: string;
+  createdAt: string;
 }
 
 interface ProfileMeta {
@@ -52,6 +78,8 @@ interface ViewedProfile extends UserProfile {
 
 interface ProfileViewProps {
   userId?: number | null;
+  initialSubTab?: 'profile' | 'security';
+  onClearInitialSubTab?: () => void;
   onBackToMyProfile?: () => void;
   onOpenConversation?: (recipientId: number) => void;
   onViewProfile?: (userId: number) => void;
@@ -59,6 +87,8 @@ interface ProfileViewProps {
 
 export const ProfileView: React.FC<ProfileViewProps> = ({
   userId,
+  initialSubTab,
+  onClearInitialSubTab,
   onBackToMyProfile,
   onOpenConversation,
   onViewProfile,
@@ -67,13 +97,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const targetUserId = userId && userId > 0 ? userId : user?.id ?? null;
   const isSelf = !targetUserId || targetUserId === user?.id;
 
-  const [subTab, setSubTab] = useState<'profile' | 'security'>('profile');
+  const [subTab, setSubTab] = useState<'profile' | 'security'>(
+    isSelf && initialSubTab ? initialSubTab : 'profile'
+  );
   const [viewedProfile, setViewedProfile] = useState<ViewedProfile | null>(null);
   const [meta, setMeta] = useState<ProfileMeta | null>(null);
   const [memberPosts, setMemberPosts] = useState<FeedPost[]>([]);
   const [loading, setLoading] = useState(true);
   const [privacyError, setPrivacyError] = useState('');
   const [statusMsg, setStatusMsg] = useState('');
+  const [savingReadReceipts, setSavingReadReceipts] = useState(false);
 
   // Edit Profile modal state
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -95,11 +128,46 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
   const [education, setEducation] = useState<EducationItem[]>([]);
   const [saving, setSaving] = useState(false);
 
-  // Post editing modal on profile
+  // Post editing & analytics modal on profile
   const [editingPost, setEditingPost] = useState<FeedPost | null>(null);
+  const [analyticsPostId, setAnalyticsPostId] = useState<number | null>(null);
+  const trackedViewsRef = useRef<Set<number>>(new Set());
 
-  // Security tab sessions
+  const trackPostEvent = useCallback(
+    (postId: number, event: 'view' | 'click') => {
+      if (event === 'view') {
+        if (trackedViewsRef.current.has(postId)) return;
+        trackedViewsRef.current.add(postId);
+      }
+      apiFetch(`/api/feed/${postId}/track`, {
+        method: 'POST',
+        body: JSON.stringify({ event }),
+      }).catch(() => {});
+    },
+    [apiFetch]
+  );
+
+  const handleTrackView = useCallback(
+    (postId: number) => {
+      trackPostEvent(postId, 'view');
+    },
+    [trackPostEvent]
+  );
+
+  // Security tab sessions, 2FA, and staff moderation
   const [sessions, setSessions] = useState<SessionRow[]>([]);
+  const [mfaSetupSecret, setMfaSetupSecret] = useState('');
+  const [mfaOtpAuthUri, setMfaOtpAuthUri] = useState('');
+  const [mfaCodeInput, setMfaCodeInput] = useState('');
+  const [mfaBusy, setMfaBusy] = useState(false);
+  const [reportsList, setReportsList] = useState<ModerationReport[]>([]);
+  const [moderatingReportId, setModeratingReportId] = useState<number | null>(null);
+
+  // Post comments state
+  const [openCommentsPostId, setOpenCommentsPostId] = useState<number | null>(null);
+  const [commentsByPost, setCommentsByPost] = useState<Record<number, CommentRow[]>>({});
+  const [commentInput, setCommentInput] = useState<Record<number, string>>({});
+  const [replyParentId, setReplyParentId] = useState<number | null>(null);
 
   const avatarInputRef = useRef<HTMLInputElement | null>(null);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
@@ -126,6 +194,16 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
   useEffect(() => {
     setSubTab('profile');
+  }, [targetUserId]);
+
+  useEffect(() => {
+    if (isSelf && initialSubTab) {
+      setSubTab(initialSubTab);
+      onClearInitialSubTab?.();
+    }
+  }, [initialSubTab, isSelf, onClearInitialSubTab]);
+
+  useEffect(() => {
     loadProfileAndPosts();
   }, [loadProfileAndPosts]);
 
@@ -160,11 +238,25 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     setSessions(data.sessions || []);
   }, [apiFetch]);
 
+  const isStaff =
+    user?.role === 'moderator' || user?.role === 'admin' || user?.role === 'superadmin';
+
+  const loadReports = useCallback(async () => {
+    if (!isStaff) return;
+    try {
+      const data = await apiFetch<{ reports: ModerationReport[] }>('/api/reports');
+      setReportsList(data.reports || []);
+    } catch {
+      // ignore if permissions absent
+    }
+  }, [apiFetch, isStaff]);
+
   useEffect(() => {
     if (isSelf && subTab === 'security') {
       loadSessions();
+      loadReports();
     }
-  }, [isSelf, loadSessions, subTab]);
+  }, [isSelf, loadReports, loadSessions, subTab]);
 
   const handleImageUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
@@ -277,9 +369,179 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
     );
   };
 
+  const handleSavePost = async (postId: number) => {
+    try {
+      const res = await apiFetch<{ saved: boolean }>(`/api/feed/${postId}/save`, {
+        method: 'POST',
+      });
+      setMemberPosts((prev) =>
+        prev.map((p) => (p.id === postId ? { ...p, isSaved: res.saved } : p))
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleRepostPost = async (post: FeedPost) => {
+    try {
+      await apiFetch('/api/feed', {
+        method: 'POST',
+        body: JSON.stringify({
+          content: `Reposted from ${post.authorName}: ${post.content}`,
+          topic: post.topic,
+          postType: 'repost',
+          repostOfId: post.id,
+          imageUrl: post.imageUrl,
+          videoUrl: post.videoUrl,
+          videoDurationSeconds: post.videoDurationSeconds ?? null,
+          visibility: 'public',
+        }),
+      });
+      await loadProfileAndPosts();
+    } catch {
+      // ignore
+    }
+  };
+
   const handleDeletePost = async (postId: number) => {
     await apiFetch(`/api/feed/${postId}`, { method: 'DELETE' });
     await loadProfileAndPosts();
+  };
+
+  const toggleComments = async (postId: number) => {
+    if (openCommentsPostId === postId) {
+      setOpenCommentsPostId(null);
+      return;
+    }
+    setOpenCommentsPostId(postId);
+    const data = await apiFetch<{ comments: CommentRow[] }>(`/api/feed/${postId}/comments`);
+    setCommentsByPost((prev) => ({ ...prev, [postId]: data.comments || [] }));
+  };
+
+  const handleAddComment = async (postId: number) => {
+    const text = (commentInput[postId] || '').trim();
+    if (!text) return;
+    await apiFetch(`/api/feed/${postId}/comments`, {
+      method: 'POST',
+      body: JSON.stringify({ content: text, parentId: replyParentId }),
+    });
+    setCommentInput((prev) => ({ ...prev, [postId]: '' }));
+    setReplyParentId(null);
+    const data = await apiFetch<{ comments: CommentRow[] }>(`/api/feed/${postId}/comments`);
+    setCommentsByPost((prev) => ({ ...prev, [postId]: data.comments || [] }));
+    setMemberPosts((prev) =>
+      prev.map((p) => (p.id === postId ? { ...p, commentCount: p.commentCount + 1 } : p))
+    );
+  };
+
+  const handleLikeComment = async (postId: number, commentId: number) => {
+    try {
+      const res = await apiFetch<{ liked: boolean; likesCount: number }>(
+        `/api/feed/comments/${commentId}/like`,
+        { method: 'POST' }
+      );
+      setCommentsByPost((prev) => ({
+        ...prev,
+        [postId]: (prev[postId] || []).map((c) =>
+          c.id === commentId ? { ...c, likedByMe: res.liked, likesCount: res.likesCount } : c
+        ),
+      }));
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleDeleteComment = async (postId: number, commentId: number) => {
+    try {
+      await apiFetch(`/api/feed/comments/${commentId}`, { method: 'DELETE' });
+      const data = await apiFetch<{ comments: CommentRow[] }>(`/api/feed/${postId}/comments`);
+      setCommentsByPost((prev) => ({ ...prev, [postId]: data.comments || [] }));
+      setMemberPosts((prev) =>
+        prev.map((p) =>
+          p.id === postId ? { ...p, commentCount: Math.max(0, p.commentCount - 1) } : p
+        )
+      );
+    } catch {
+      // ignore
+    }
+  };
+
+  const handleSetupMfa = async () => {
+    setMfaBusy(true);
+    setStatusMsg('');
+    try {
+      const res = await apiFetch<{ secret: string; otpauthUri: string }>('/api/auth/mfa/setup', {
+        method: 'POST',
+      });
+      setMfaSetupSecret(res.secret);
+      setMfaOtpAuthUri(res.otpauthUri);
+      setMfaCodeInput('');
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to start 2FA setup');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleVerifyMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMfaBusy(true);
+    setStatusMsg('');
+    try {
+      await apiFetch('/api/auth/mfa/verify', {
+        method: 'POST',
+        body: JSON.stringify({ code: mfaCodeInput }),
+      });
+      setMfaSetupSecret('');
+      setMfaOtpAuthUri('');
+      setMfaCodeInput('');
+      await refreshSession();
+      setStatusMsg('Two-factor authentication enabled for your account.');
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Invalid 2FA verification code');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleDisableMfa = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setMfaBusy(true);
+    setStatusMsg('');
+    try {
+      await apiFetch('/api/auth/mfa/disable', {
+        method: 'POST',
+        body: JSON.stringify({ code: mfaCodeInput }),
+      });
+      setMfaCodeInput('');
+      await refreshSession();
+      setStatusMsg('Two-factor authentication has been turned off.');
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to disable 2FA');
+    } finally {
+      setMfaBusy(false);
+    }
+  };
+
+  const handleModerateReport = async (
+    reportId: number,
+    status: 'resolved' | 'dismissed',
+    hideContent = false
+  ) => {
+    setModeratingReportId(reportId);
+    setStatusMsg('');
+    try {
+      await apiFetch(`/api/reports/${reportId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status, hideContent }),
+      });
+      setStatusMsg(`Report #${reportId} marked as ${status}.`);
+      await loadReports();
+    } catch (err: unknown) {
+      setStatusMsg(err instanceof Error ? err.message : 'Unable to update report');
+    } finally {
+      setModeratingReportId(null);
+    }
   };
 
   const handleExportData = async () => {
@@ -399,7 +661,7 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                   }`}
                 >
                   <Shield className="h-3.5 w-3.5" />
-                  {subTab === 'security' ? 'View Profile' : 'Sessions & Privacy'}
+                  {subTab === 'security' ? 'View Profile' : 'Settings & Privacy'}
                 </button>
               </div>
             ) : (
@@ -512,6 +774,241 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
 
       {isSelf && subTab === 'security' ? (
         <div className="space-y-6">
+          <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-xl">
+                <div className="flex items-center gap-2">
+                  {(myProfile?.readReceiptsEnabled ?? viewedProfile.readReceiptsEnabled ?? true) ? (
+                    <CheckCheck className="h-4 w-4 text-[#0F5C4D] dark:text-emerald-400" />
+                  ) : (
+                    <EyeOff className="h-4 w-4 text-slate-500" />
+                  )}
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Messaging Read Receipts
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  When enabled, connected participants can see when you have read their messages.
+                  If you turn this off, your read status is hidden and you also will not see read
+                  receipts from others.
+                </p>
+              </div>
+              <div className="flex items-center gap-3">
+                <span className="text-xs font-medium text-slate-600 dark:text-slate-300">
+                  {(myProfile?.readReceiptsEnabled ?? viewedProfile.readReceiptsEnabled ?? true)
+                    ? 'On'
+                    : 'Off'}
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={
+                    myProfile?.readReceiptsEnabled ?? viewedProfile.readReceiptsEnabled ?? true
+                  }
+                  aria-label="Toggle messaging read receipts"
+                  disabled={savingReadReceipts}
+                  onClick={async () => {
+                    const current =
+                      myProfile?.readReceiptsEnabled ?? viewedProfile.readReceiptsEnabled ?? true;
+                    const next = !current;
+                    setSavingReadReceipts(true);
+                    setStatusMsg('');
+                    try {
+                      await apiFetch('/api/profiles/me', {
+                        method: 'PUT',
+                        body: JSON.stringify({ readReceiptsEnabled: next }),
+                      });
+                      await Promise.all([refreshSession(), loadProfileAndPosts()]);
+                      setStatusMsg(
+                        next
+                          ? 'Read receipts enabled for your messages.'
+                          : 'Read receipts turned off. Your read status is now private.'
+                      );
+                    } catch (err: unknown) {
+                      setStatusMsg(
+                        err instanceof Error ? err.message : 'Unable to update read receipt setting'
+                      );
+                    } finally {
+                      setSavingReadReceipts(false);
+                    }
+                  }}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#0F5C4D] disabled:opacity-50 ${
+                    (myProfile?.readReceiptsEnabled ?? viewedProfile.readReceiptsEnabled ?? true)
+                      ? 'bg-[#0F5C4D]'
+                      : 'bg-slate-300 dark:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      (myProfile?.readReceiptsEnabled ?? viewedProfile.readReceiptsEnabled ?? true)
+                        ? 'translate-x-5'
+                        : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </section>
+
+          {/* Two-Factor Authentication (TOTP) */}
+          <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="max-w-xl">
+                <div className="flex items-center gap-2">
+                  <KeyRound className="h-4 w-4 text-[#0F5C4D] dark:text-emerald-400" />
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Two-Factor Authentication (TOTP)
+                  </h2>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
+                  Protect your account with a 6-digit time-based code from Google Authenticator,
+                  1Password, or Authy.
+                </p>
+              </div>
+              <span className="font-mono text-xs font-medium text-slate-700 dark:text-slate-300">
+                {user?.mfaEnabled ? 'Enabled' : 'Not enabled'}
+              </span>
+            </div>
+
+            {user?.mfaEnabled ? (
+              <form onSubmit={handleDisableMfa} className="mt-4 flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={mfaCodeInput}
+                  onChange={(e) => setMfaCodeInput(e.target.value)}
+                  placeholder="Enter 6-digit code to disable"
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-950"
+                />
+                <button
+                  type="submit"
+                  disabled={mfaBusy}
+                  className="rounded-lg border border-red-300 px-3 py-1.5 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-800 dark:text-red-400"
+                >
+                  {mfaBusy ? 'Updating...' : 'Disable 2FA'}
+                </button>
+              </form>
+            ) : mfaSetupSecret ? (
+              <div className="mt-4 space-y-3 rounded-lg border border-slate-200 bg-slate-50 p-4 text-xs dark:border-slate-800 dark:bg-slate-950">
+                <p className="text-slate-700 dark:text-slate-300">
+                  Add this key manually to your authenticator app, or open the setup URI below:
+                </p>
+                <div className="flex flex-wrap items-center gap-3">
+                  <code className="rounded bg-white px-2.5 py-1 font-mono text-xs font-semibold text-slate-900 dark:bg-slate-900 dark:text-white">
+                    {mfaSetupSecret}
+                  </code>
+                  {mfaOtpAuthUri && (
+                    <a
+                      href={mfaOtpAuthUri}
+                      className="font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                    >
+                      Open Authenticator App
+                    </a>
+                  )}
+                </div>
+                <form onSubmit={handleVerifyMfa} className="flex flex-wrap items-center gap-2">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    required
+                    value={mfaCodeInput}
+                    onChange={(e) => setMfaCodeInput(e.target.value)}
+                    placeholder="6-digit verification code"
+                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs dark:border-slate-700 dark:bg-slate-900"
+                  />
+                  <button
+                    type="submit"
+                    disabled={mfaBusy}
+                    className="rounded-lg bg-[#0F5C4D] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-50"
+                  >
+                    {mfaBusy ? 'Verifying...' : 'Verify & Enable'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMfaSetupSecret('');
+                      setMfaOtpAuthUri('');
+                    }}
+                    className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700"
+                  >
+                    Cancel
+                  </button>
+                </form>
+              </div>
+            ) : (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  disabled={mfaBusy}
+                  onClick={handleSetupMfa}
+                  className="rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-50"
+                >
+                  {mfaBusy ? 'Preparing...' : 'Set Up Two-Factor Auth'}
+                </button>
+              </div>
+            )}
+          </section>
+
+          {isStaff && (
+            <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+              <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
+                <div className="flex items-center gap-2">
+                  <Flag className="h-4 w-4 text-[#0F5C4D] dark:text-emerald-400" />
+                  <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+                    Moderation Queue
+                  </h2>
+                </div>
+                <span className="font-mono text-xs text-slate-500 tabular-nums">
+                  {reportsList.filter((r) => r.status === 'open').length} open
+                </span>
+              </div>
+
+              {reportsList.length === 0 ? (
+                <p className="mt-3 text-xs text-slate-500">No reports submitted yet.</p>
+              ) : (
+                <div className="mt-3 divide-y divide-slate-200 dark:divide-slate-800">
+                  {reportsList.slice(0, 15).map((r) => (
+                    <div key={r.id} className="flex flex-wrap items-start justify-between gap-3 py-3 text-xs">
+                      <div className="min-w-0 flex-1">
+                        <p className="font-semibold text-slate-900 dark:text-white">
+                          {r.targetType.toUpperCase()} #{r.targetId} · {r.reason}
+                        </p>
+                        {r.details && (
+                          <p className="mt-0.5 text-slate-600 dark:text-slate-400">{r.details}</p>
+                        )}
+                        <p className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                          Reported by {r.reporterName} · {new Date(r.createdAt).toLocaleString()} ·{' '}
+                          <span className="uppercase">{r.status}</span>
+                        </p>
+                      </div>
+                      {r.status === 'open' && (
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={moderatingReportId === r.id}
+                            onClick={() => handleModerateReport(r.id, 'dismissed', false)}
+                            className="rounded border border-slate-300 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                          >
+                            Dismiss
+                          </button>
+                          <button
+                            type="button"
+                            disabled={moderatingReportId === r.id}
+                            onClick={() => handleModerateReport(r.id, 'resolved', true)}
+                            className="rounded bg-red-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-red-700"
+                          >
+                            Resolve &amp; Hide
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          )}
+
           <section className="rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
             <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-3 dark:border-slate-800">
               <div>
@@ -735,11 +1232,18 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                         </div>
                       )}
                     </div>
-                    <p className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-slate-200">
+                    <PostViewTracker postId={post.id} onViewed={handleTrackView} />
+                    <p
+                      onClick={() => trackPostEvent(post.id, 'click')}
+                      className="mt-2 whitespace-pre-wrap text-sm leading-relaxed text-slate-800 dark:text-slate-200"
+                    >
                       {post.content}
                     </p>
                     {post.imageUrl && (
-                      <div className="mt-3 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
+                      <div
+                        onClick={() => trackPostEvent(post.id, 'click')}
+                        className="mt-3 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800"
+                      >
                         <img
                           src={post.imageUrl}
                           alt="Post media"
@@ -749,30 +1253,117 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
                       </div>
                     )}
                     {post.videoUrl && (
-                      <AuthenticatedPostVideo
-                        videoUrl={post.videoUrl}
-                        durationSeconds={post.videoDurationSeconds}
-                      />
-                    )}
-                    <ReactionSummary
-                      reactionCount={post.reactionCount}
-                      reactionBreakdown={post.reactionBreakdown}
-                    />
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                      <div className="flex items-center gap-4">
-                        <PostReactionButton
-                          userReaction={post.userReaction}
-                          reactionCount={post.reactionCount}
-                          onReact={(type) => handleReaction(post.id, type)}
+                      <div onClick={() => trackPostEvent(post.id, 'click')}>
+                        <AuthenticatedPostVideo
+                          videoUrl={post.videoUrl}
+                          durationSeconds={post.videoDurationSeconds}
                         />
-                        <span className="inline-flex items-center gap-1">
-                          <MessageSquare className="h-3.5 w-3.5" />
-                          <span className="font-mono tabular-nums">{post.commentCount}</span>
-                        </span>
-                        <PostShareMenu post={post} />
                       </div>
-                      <PostDownloadMenu post={post} />
-                    </div>
+                    )}
+                    <PostActionBar
+                      post={post}
+                      isOwn={isSelf}
+                      commentsOpen={openCommentsPostId === post.id}
+                      onReact={handleReaction}
+                      onToggleComments={toggleComments}
+                      onRepost={handleRepostPost}
+                      onSave={handleSavePost}
+                      onOpenAnalytics={setAnalyticsPostId}
+                      onTrackClick={(id) => trackPostEvent(id, 'click')}
+                    />
+
+                    {openCommentsPostId === post.id && (
+                      <div className="mt-3 space-y-3 border-t border-slate-200 pt-3 dark:border-slate-800">
+                        {(commentsByPost[post.id] || []).map((c) => (
+                          <div
+                            key={c.id}
+                            className={`text-xs ${c.parentId ? 'ml-6 border-l border-slate-200 pl-3 dark:border-slate-700' : ''}`}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <button
+                                type="button"
+                                onClick={() => onViewProfile?.(c.authorId)}
+                                className="font-semibold text-slate-900 hover:text-[#0F5C4D] hover:underline dark:text-white dark:hover:text-emerald-400"
+                              >
+                                {c.authorName}
+                              </button>
+                              <div className="flex items-center gap-3">
+                                <button
+                                  type="button"
+                                  onClick={() => handleLikeComment(post.id, c.id)}
+                                  className={`inline-flex items-center gap-1 transition-colors ${
+                                    c.likedByMe
+                                      ? 'font-medium text-[#0F5C4D] dark:text-emerald-400'
+                                      : 'text-slate-500 hover:text-slate-800 dark:text-slate-400'
+                                  }`}
+                                >
+                                  <Heart
+                                    className={`h-3 w-3 ${c.likedByMe ? 'fill-current' : ''}`}
+                                  />
+                                  <span className="font-mono tabular-nums">{c.likesCount}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setReplyParentId(c.id)}
+                                  className="text-slate-500 hover:text-[#0F5C4D] dark:text-slate-400"
+                                >
+                                  Reply
+                                </button>
+                                {c.authorId === user?.id && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteComment(post.id, c.id)}
+                                    className="text-slate-400 hover:text-red-600"
+                                    aria-label="Delete comment"
+                                  >
+                                    <Trash2 className="h-3 w-3" />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <p className="mt-0.5 text-slate-700 dark:text-slate-300">{c.content}</p>
+                          </div>
+                        ))}
+
+                        {replyParentId && (
+                          <div className="flex items-center justify-between text-[11px] text-slate-500">
+                            <span>Replying to comment</span>
+                            <button
+                              type="button"
+                              onClick={() => setReplyParentId(null)}
+                              className="font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                            >
+                              Cancel reply
+                            </button>
+                          </div>
+                        )}
+
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={commentInput[post.id] || ''}
+                            onChange={(e) =>
+                              setCommentInput((prev) => ({ ...prev, [post.id]: e.target.value }))
+                            }
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault();
+                                handleAddComment(post.id);
+                              }
+                            }}
+                            placeholder={replyParentId ? 'Write a reply...' : 'Add a comment...'}
+                            className="flex-1 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => handleAddComment(post.id)}
+                            className="rounded-lg bg-[#0F5C4D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0c4a3e]"
+                          >
+                            Send
+                          </button>
+                        </div>
+                      </div>
+                    )}
                   </article>
                 ))}
               </div>
@@ -1229,6 +1820,8 @@ export const ProfileView: React.FC<ProfileViewProps> = ({
           }}
         />
       )}
+
+      <PostAnalyticsModal postId={analyticsPostId} onClose={() => setAnalyticsPostId(null)} />
     </div>
   );
 };

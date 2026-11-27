@@ -583,6 +583,7 @@ router.get(
             title: cvDocuments.title,
             fileName: cvDocuments.fileName,
             extractedText: cvDocuments.extractedText,
+            storageKey: cvDocuments.storageKey,
           },
         })
         .from(jobApplications)
@@ -622,7 +623,15 @@ router.get(
         jobRequirements: r.job.requirements,
         applicant: r.applicant,
         profile: r.profile,
-        cvDocument: r.cvDocument?.id ? r.cvDocument : null,
+        cvDocument: r.cvDocument?.id
+          ? {
+              id: r.cvDocument.id,
+              title: r.cvDocument.title,
+              fileName: r.cvDocument.fileName,
+              extractedText: r.cvDocument.extractedText,
+              hasFile: Boolean(r.cvDocument.storageKey),
+            }
+          : null,
         history: historyMap.get(r.application.id) || [],
       })),
     });

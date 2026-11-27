@@ -15,6 +15,7 @@ import employersRoutes from './src/server/routes/employers.ts';
 import messagingRoutes from './src/server/routes/messaging.ts';
 import notificationsRoutes from './src/server/routes/notifications.ts';
 import reportsRoutes from './src/server/routes/reports.ts';
+import careerRoutes from './src/server/routes/career.ts';
 import { initializeSocketServer } from './src/server/socket.ts';
 
 async function bootstrap() {
@@ -97,6 +98,7 @@ async function bootstrap() {
   app.use('/api/conversations', messagingRoutes);
   app.use('/api/notifications', notificationsRoutes);
   app.use('/api/reports', reportsRoutes);
+  app.use('/api/career', careerRoutes);
 
   // API 404 handler
   app.use('/api', (_req, res) => {

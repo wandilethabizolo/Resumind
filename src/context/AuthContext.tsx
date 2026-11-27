@@ -179,6 +179,11 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }
       }
 
+      const contentType = res.headers.get('content-type') || '';
+      if (res.ok && res.status !== 204 && !contentType.includes('application/json')) {
+        throw new Error('Unexpected response format from server. Please refresh and try again.');
+      }
+
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         const err = new Error(data.error || `Request failed (${res.status})`) as Error & {

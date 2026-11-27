@@ -20,14 +20,28 @@ const router = Router();
 router.get('/', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.dbUser!.id;
-    const myMemberships = await runQuery('msg.myConvs', () =>
-      db
-        .select()
-        .from(conversationMembers)
-        .where(eq(conversationMembers.userId, userId))
-    );
+    const [myMemberships, myProfileRows] = await Promise.all([
+      runQuery('msg.myConvs', () =>
+        db
+          .select()
+          .from(conversationMembers)
+          .where(eq(conversationMembers.userId, userId))
+      ),
+      runQuery('msg.myReadReceiptSetting', () =>
+        db
+          .select({ readReceiptsEnabled: profiles.readReceiptsEnabled })
+          .from(profiles)
+          .where(eq(profiles.userId, userId))
+          .limit(1)
+      ),
+    ]);
+    const myReadReceiptsEnabled = myProfileRows[0]?.readReceiptsEnabled ?? true;
     if (!myMemberships.length) {
-      return res.json({ conversations: [] });
+      return res.json({
+        conversations: [],
+        totalUnreadMessages: 0,
+        readReceiptsEnabled: myReadReceiptsEnabled,
+      });
     }
 
     const convIds = myMemberships.map((m) => m.conversationId);
@@ -46,6 +60,7 @@ router.get('/', requireAuth, async (req: AuthRequest, res) => {
             fullName: users.fullName,
             headline: profiles.headline,
             avatarUrl: profiles.avatarUrl,
+            readReceiptsEnabled: profiles.readReceiptsEnabled,
           })
           .from(conversationMembers)
           .innerJoin(users, eq(conversationMembers.userId, users.id))
@@ -109,6 +124,10 @@ router.get('/', requireAuth, async (req: AuthRequest, res) => {
         ).length;
         totalUnreadMessages += unreadCount;
 
+        const canShareReadReceipts = Boolean(
+          myReadReceiptsEnabled && peer && peer.readReceiptsEnabled
+        );
+
         return {
           id: c.id,
           isRequest: !myMem.accepted,
@@ -122,14 +141,19 @@ router.get('/', requireAuth, async (req: AuthRequest, res) => {
                 fullName: peer.fullName,
                 headline: peer.headline,
                 avatarUrl: peer.avatarUrl,
-                lastReadAt: peer.member.lastReadAt,
+                lastReadAt: canShareReadReceipts ? peer.member.lastReadAt : null,
+                readReceiptsEnabled: peer.readReceiptsEnabled,
               }
             : null,
           lastMessage: lastMsg,
         };
       });
 
-    res.json({ conversations: result, totalUnreadMessages });
+    res.json({
+      conversations: result,
+      totalUnreadMessages,
+      readReceiptsEnabled: myReadReceiptsEnabled,
+    });
   } catch {
     res.status(500).json({ error: 'Failed to load conversations' });
   }
@@ -236,19 +260,18 @@ router.get('/:id/messages', requireAuth, async (req: AuthRequest, res) => {
     return res.status(400).json({ error: 'Invalid conversation ID' });
   }
 
-  const membership = await runQuery('msg.verifyReadMember', () =>
+  const members = await runQuery('msg.verifyReadMember', () =>
     db
-      .select()
+      .select({
+        member: conversationMembers,
+        readReceiptsEnabled: profiles.readReceiptsEnabled,
+      })
       .from(conversationMembers)
-      .where(
-        and(
-          eq(conversationMembers.conversationId, conversationId),
-          eq(conversationMembers.userId, userId)
-        )
-      )
-      .limit(1)
+      .innerJoin(profiles, eq(profiles.userId, conversationMembers.userId))
+      .where(eq(conversationMembers.conversationId, conversationId))
   );
-  if (!membership[0]) {
+  const myMember = members.find((m) => m.member.userId === userId);
+  if (!myMember) {
     return res.status(403).json({ error: 'Not authorized to access this conversation' });
   }
 
@@ -277,13 +300,24 @@ router.get('/:id/messages', requireAuth, async (req: AuthRequest, res) => {
       db
         .update(conversationMembers)
         .set({ lastReadAt: readAt })
-        .where(eq(conversationMembers.id, membership[0].id))
+        .where(eq(conversationMembers.id, myMember.member.id))
     );
-    emitToConversation(conversationId, 'conversation:read', {
-      conversationId,
-      userId,
-      readAt: readAt.toISOString(),
-    });
+    if (myMember.readReceiptsEnabled) {
+      const peersAllowingReceipts = members.filter(
+        (m) => m.member.userId !== userId && m.readReceiptsEnabled
+      );
+      if (peersAllowingReceipts.length > 0) {
+        const payload = {
+          conversationId,
+          userId,
+          readAt: readAt.toISOString(),
+        };
+        emitToConversation(conversationId, 'conversation:read', payload);
+        for (const p of peersAllowingReceipts) {
+          emitToUser(p.member.userId, 'conversation:read', payload);
+        }
+      }
+    }
   }
 
   res.json({ messages: chronological, hasMore });
@@ -422,24 +456,51 @@ router.post('/:id/read', requireAuth, async (req: AuthRequest, res) => {
   if (!Number.isInteger(conversationId) || conversationId <= 0) {
     return res.status(400).json({ error: 'Invalid conversation ID' });
   }
+  const members = await runQuery('msg.readMembers', () =>
+    db
+      .select({
+        member: conversationMembers,
+        readReceiptsEnabled: profiles.readReceiptsEnabled,
+      })
+      .from(conversationMembers)
+      .innerJoin(profiles, eq(profiles.userId, conversationMembers.userId))
+      .where(eq(conversationMembers.conversationId, conversationId))
+  );
+  const myMember = members.find((m) => m.member.userId === userId);
+  if (!myMember) {
+    return res.status(403).json({ error: 'Not authorized to access this conversation' });
+  }
+
   const readAt = new Date();
   await runQuery('msg.markRead', () =>
     db
       .update(conversationMembers)
       .set({ lastReadAt: readAt })
-      .where(
-        and(
-          eq(conversationMembers.conversationId, conversationId),
-          eq(conversationMembers.userId, userId)
-        )
-      )
+      .where(eq(conversationMembers.id, myMember.member.id))
   );
-  emitToConversation(conversationId, 'conversation:read', {
-    conversationId,
-    userId,
-    readAt: readAt.toISOString(),
+
+  if (myMember.readReceiptsEnabled) {
+    const peersAllowingReceipts = members.filter(
+      (m) => m.member.userId !== userId && m.readReceiptsEnabled
+    );
+    if (peersAllowingReceipts.length > 0) {
+      const payload = {
+        conversationId,
+        userId,
+        readAt: readAt.toISOString(),
+      };
+      emitToConversation(conversationId, 'conversation:read', payload);
+      for (const p of peersAllowingReceipts) {
+        emitToUser(p.member.userId, 'conversation:read', payload);
+      }
+    }
+  }
+
+  res.json({
+    read: true,
+    readAt: myMember.readReceiptsEnabled ? readAt.toISOString() : null,
+    readReceiptsEnabled: myMember.readReceiptsEnabled,
   });
-  res.json({ read: true, readAt: readAt.toISOString() });
 });
 
 router.delete('/:id/messages/:messageId', requireAuth, async (req: AuthRequest, res) => {

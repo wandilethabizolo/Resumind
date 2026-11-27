@@ -2,6 +2,7 @@ export type AppTab =
   | 'home'
   | 'network'
   | 'jobs'
+  | 'coach'
   | 'messages'
   | 'notifications'
   | 'profile'
@@ -81,6 +82,7 @@ export interface UserProfile {
   visibility: 'public' | 'connections' | 'private';
   showEmail: boolean;
   openToWork: boolean;
+  readReceiptsEnabled: boolean;
   experiences: ExperienceItem[];
   education: EducationItem[];
   skills: string[];
@@ -129,7 +131,28 @@ export interface FeedPost {
   commentCount: number;
   userReaction: ReactionType | string | null;
   isSaved: boolean;
+  viewsCount?: number;
+  clicksCount?: number;
   createdAt: string;
+}
+
+export interface PostAnalytics {
+  postId: number;
+  contentPreview: string;
+  topic: string;
+  visibility: 'public' | 'connections';
+  createdAt: string;
+  viewsCount: number;
+  uniqueViewers: number;
+  clicksCount: number;
+  reactionsCount: number;
+  reactionBreakdown: Partial<Record<ReactionType, number>>;
+  commentsCount: number;
+  savesCount: number;
+  repostsCount: number;
+  totalEngagements: number;
+  ctr: number;
+  engagementRate: number;
 }
 
 export interface JobListing {
@@ -159,4 +182,54 @@ export interface JobListing {
   };
   isSaved?: boolean;
   applicationStage?: string | null;
+}
+
+export interface CvDocumentSummary {
+  id: number;
+  userId: number;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  fileSize: number;
+  extractedText: string;
+  isPrimary: boolean;
+  hasFile?: boolean;
+  createdAt: string;
+}
+
+export interface CvMatchAnalysis {
+  id: number;
+  cvDocumentId: number | null;
+  jobId: number | null;
+  matchScore: number;
+  targetJobTitle: string;
+  jobDescription: string;
+  summary: string;
+  strengths: string[];
+  weaknesses: string[];
+  recommendations: string[];
+  tailoredBullets: string[];
+  matchNotes: string;
+  createdAt: string;
+}
+
+export interface InterviewQuestionItem {
+  id: string;
+  question: string;
+  category: string;
+  answer?: string;
+  evaluation?: string;
+  improvements?: string[];
+  score?: number;
+}
+
+export interface AiInterviewSessionSummary {
+  id: number;
+  targetRole: string;
+  experienceLevel: string;
+  questions: InterviewQuestionItem[];
+  overallFeedback: string;
+  status: 'active' | 'completed';
+  createdAt: string;
+  updatedAt: string;
 }

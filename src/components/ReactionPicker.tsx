@@ -325,7 +325,8 @@ export const ReactionIcon: React.FC<{
 export const ReactionSummary: React.FC<{
   reactionCount: number;
   reactionBreakdown?: Partial<Record<ReactionType, number>>;
-}> = ({ reactionCount, reactionBreakdown }) => {
+  className?: string;
+}> = ({ reactionCount, reactionBreakdown, className = 'mt-3' }) => {
   if (!reactionCount) return null;
 
   const topTypes = REACTION_LIST.filter((r) => (reactionBreakdown?.[r.type] ?? 0) > 0)
@@ -335,7 +336,7 @@ export const ReactionSummary: React.FC<{
   const fallbackTypes = topTypes.length > 0 ? topTypes : [REACTION_MAP.like];
 
   return (
-    <div className="mt-3 flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
+    <div className={`${className} flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400`}>
       <div className="flex items-center -space-x-1.5">
         {fallbackTypes.map((meta) => (
           <ReactionIcon
@@ -362,7 +363,8 @@ export const PostReactionButton: React.FC<{
   userReaction?: string | null;
   reactionCount: number;
   onReact: (type: ReactionType) => void;
-}> = ({ userReaction, reactionCount, onReact }) => {
+  fullWidth?: boolean;
+}> = ({ userReaction, reactionCount, onReact, fullWidth = false }) => {
   const [pickerOpen, setPickerOpen] = useState(false);
   const hoverCloseTimer = useRef<number | null>(null);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
@@ -395,7 +397,7 @@ export const PostReactionButton: React.FC<{
   return (
     <div
       ref={wrapperRef}
-      className="relative inline-flex items-center"
+      className={`relative inline-flex h-8 items-center ${fullWidth ? 'w-full justify-center' : ''}`}
       onMouseEnter={() => {
         cancelClose();
         setPickerOpen(true);
@@ -408,7 +410,7 @@ export const PostReactionButton: React.FC<{
           aria-label="Choose a reaction"
           onMouseEnter={cancelClose}
           onMouseLeave={scheduleClose}
-          className="absolute bottom-full left-0 z-30 mb-2 flex max-w-[calc(100vw-2rem)] flex-wrap items-center gap-1 rounded-2xl border border-slate-200 bg-white px-2 py-1.5 shadow-xl sm:flex-nowrap sm:gap-1.5 sm:px-2.5 sm:py-2 dark:border-slate-700 dark:bg-slate-900"
+          className="absolute bottom-full left-0 z-30 mb-2 flex w-max max-w-[calc(100vw-2rem)] flex-row flex-nowrap items-center gap-0.5 overflow-x-auto rounded-full border border-slate-200 bg-white px-2 py-1.5 shadow-xl sm:gap-1.5 sm:overflow-visible sm:px-2.5 sm:py-2 dark:border-slate-700 dark:bg-slate-900"
         >
           {REACTION_LIST.map((item) => {
             const isSelected = normalized === item.type;
@@ -422,11 +424,15 @@ export const PostReactionButton: React.FC<{
                 }}
                 title={item.label}
                 aria-label={item.label}
-                className={`group relative flex flex-col items-center rounded-xl p-1 transition-transform duration-150 hover:-translate-y-1 hover:scale-115 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] ${
+                className={`group relative flex shrink-0 flex-col items-center rounded-full p-0.5 transition-transform duration-150 hover:-translate-y-1 hover:scale-115 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:p-1 ${
                   isSelected ? `ring-2 ${item.ringClass} bg-slate-50 dark:bg-slate-800` : ''
                 }`}
               >
-                <ReactionIcon type={item.type} size={32} className="drop-shadow-xs" />
+                <ReactionIcon
+                  type={item.type}
+                  size={32}
+                  className="h-7 w-7 drop-shadow-xs sm:h-8 sm:w-8"
+                />
                 <span className="pointer-events-none absolute -top-7 rounded-md bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 whitespace-nowrap dark:bg-slate-100 dark:text-slate-900">
                   {item.label}
                 </span>
@@ -436,20 +442,25 @@ export const PostReactionButton: React.FC<{
         </div>
       )}
 
-      <div className="inline-flex items-center">
+      <div
+        className={`inline-flex h-8 items-center rounded-lg transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 ${
+          fullWidth ? 'w-full justify-center' : ''
+        }`}
+      >
         <button
           type="button"
           onClick={() => onReact(normalized ?? 'like')}
-          className={`inline-flex items-center gap-1.5 rounded-l-lg py-1 pl-1 pr-1.5 text-xs font-medium transition-colors ${
+          title={activeMeta ? `${activeMeta.label} (${reactionCount})` : 'React to post'}
+          className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-l-lg pl-2 pr-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:pl-2.5 sm:text-xs ${
             activeMeta
               ? activeMeta.colorClass
               : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
           }`}
         >
           {activeMeta ? (
-            <ReactionIcon type={activeMeta.type} size={20} />
+            <ReactionIcon type={activeMeta.type} size={16} className="shrink-0" />
           ) : (
-            <ReactionIcon type="like" size={20} className="opacity-70 grayscale" />
+            <ReactionIcon type="like" size={16} className="shrink-0 opacity-75 grayscale" />
           )}
           <span>{activeMeta ? activeMeta.label : 'Like'}</span>
           {reactionCount > 0 && (
@@ -461,7 +472,8 @@ export const PostReactionButton: React.FC<{
           onClick={() => setPickerOpen((v) => !v)}
           aria-label="Choose emotion reaction"
           aria-expanded={pickerOpen}
-          className="rounded-r-lg px-1 py-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+          title="More reactions"
+          className="inline-flex h-8 items-center justify-center rounded-r-lg px-1 text-slate-400 transition-colors hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] dark:hover:text-slate-200"
         >
           <ChevronUp className={`h-3.5 w-3.5 transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
         </button>

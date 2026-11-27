@@ -1,11 +1,12 @@
 import { Router } from 'express';
-import { and, desc, eq, ilike, ne, or } from 'drizzle-orm';
+import { and, desc, eq, ilike, inArray, ne, or } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, runQuery } from '../../db/index.ts';
 import {
   auditEvents,
   blocks,
   connections,
+  conversationMembers,
   follows,
   jobs,
   organizations,
@@ -15,6 +16,7 @@ import {
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import { getClientIp, recordAuditEvent } from '../services/audit.ts';
+import { emitToUser } from '../socket.ts';
 
 const router = Router();
 
@@ -87,6 +89,7 @@ const updateProfileSchema = z.object({
   visibility: z.enum(['public', 'connections', 'private']).optional(),
   showEmail: z.boolean().optional(),
   openToWork: z.boolean().optional(),
+  readReceiptsEnabled: z.boolean().optional(),
   experiences: z.array(experienceSchema).max(30).optional(),
   education: z.array(educationSchema).max(20).optional(),
   skills: z.array(z.string().min(1).max(60)).max(50).optional(),
@@ -387,9 +390,11 @@ router.get('/:id', requireAuth, async (req: AuthRequest, res) => {
     });
   }
 
+  const { readReceiptsEnabled: _privateReadReceipts, ...publicProfile } = profile;
+
   res.json({
     profile: {
-      ...profile,
+      ...(isSelf || isStaff ? profile : publicProfile),
       fullName: user.fullName,
       email: isSelf || isStaff || profile.showEmail ? user.email : undefined,
     },
@@ -428,6 +433,45 @@ router.put('/me', requireAuth, async (req: AuthRequest, res) => {
       .where(eq(profiles.userId, userId))
       .returning()
   );
+
+  if (typeof profileFields.readReceiptsEnabled === 'boolean') {
+    try {
+      const myConvs = await runQuery('profiles.readReceiptConvs', () =>
+        db
+          .select({ conversationId: conversationMembers.conversationId })
+          .from(conversationMembers)
+          .where(eq(conversationMembers.userId, userId))
+      );
+      if (myConvs.length > 0) {
+        const peers = await runQuery('profiles.readReceiptPeers', () =>
+          db
+            .select({
+              conversationId: conversationMembers.conversationId,
+              userId: conversationMembers.userId,
+            })
+            .from(conversationMembers)
+            .where(
+              and(
+                inArray(
+                  conversationMembers.conversationId,
+                  myConvs.map((c) => c.conversationId)
+                ),
+                ne(conversationMembers.userId, userId)
+              )
+            )
+        );
+        for (const p of peers) {
+          emitToUser(p.userId, 'conversation:read_receipt_setting', {
+            conversationId: p.conversationId,
+            userId,
+            readReceiptsEnabled: profileFields.readReceiptsEnabled,
+          });
+        }
+      }
+    } catch {
+      // ignore socket broadcast error
+    }
+  }
 
   res.json({ profile: updated[0], fullName: fullName ?? req.dbUser!.fullName });
 });

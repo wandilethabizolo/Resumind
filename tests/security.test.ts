@@ -63,7 +63,16 @@ test('API unauthorized access, payment removal, and public endpoints (live serve
     ['GET', '/api/profiles'],
     ['GET', '/api/profiles/trending'],
     ['GET', '/api/profiles/1'],
+    ['GET', '/api/reports'],
     ['POST', '/api/reports'],
+    ['POST', '/api/auth/mfa/setup'],
+    ['GET', '/api/career/cvs'],
+    ['POST', '/api/career/cvs/upload'],
+    ['GET', '/api/career/coach/overview'],
+    ['POST', '/api/career/match-job'],
+    ['POST', '/api/career/cover-letter'],
+    ['POST', '/api/career/coach/chat'],
+    ['POST', '/api/career/interviews'],
   ] as const;
 
   for (const [method, path] of protectedRoutes) {
@@ -71,7 +80,7 @@ test('API unauthorized access, payment removal, and public endpoints (live serve
     assert.equal(res.status, 401, `Expected 401 on ${method} ${path}, got ${res.status}`);
   }
 
-  // 2. Payment/credit, removed admin, and removed Career Studio endpoints MUST NOT exist (404)
+  // 2. Payment/credit and removed admin endpoints MUST NOT exist (404)
   const removedRoutes = [
     ['GET', '/api/payments/checkout'],
     ['GET', '/api/payments/webhook'],
@@ -79,11 +88,6 @@ test('API unauthorized access, payment removal, and public endpoints (live serve
     ['GET', '/api/credits/purchase'],
     ['GET', '/api/subscriptions'],
     ['GET', '/api/admin/overview'],
-    ['GET', '/api/career/overview'],
-    ['POST', '/api/career/parse-cv'],
-    ['POST', '/api/career/analyze-cv'],
-    ['POST', '/api/career/cv-versions'],
-    ['POST', '/api/career/cv-documents'],
   ] as const;
   for (const [method, path] of removedRoutes) {
     const res = await fetch(`${baseUrl}${path}`, { method });

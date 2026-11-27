@@ -199,3 +199,292 @@ ${params.cvText.slice(0, 6000) || 'No CV text attached'}`,
       : [],
   };
 }
+
+export async function extractTextFromPdfWithGemini(buffer: Buffer): Promise<string> {
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: [
+      {
+        inlineData: {
+          mimeType: 'application/pdf',
+          data: buffer.toString('base64'),
+        },
+      },
+      'Extract all readable text from this resume/CV PDF faithfully in plain text, preserving section headings, dates, job titles, companies, education, and skills. Do not add commentary or invent missing lines.',
+    ],
+  });
+  return (response.text ?? '').trim();
+}
+
+export async function analyzeCvJobMatchWithGemini(params: {
+  targetJobTitle: string;
+  jobDescription: string;
+  jobRequirements?: string;
+  cvText: string;
+  candidateHeadline?: string;
+  candidateSkills?: string[];
+  candidateAbout?: string;
+}) {
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `Analyze how well this candidate's resume/CV and profile align with the target job vacancy.
+Give an honest, constructive, evidence-based match assessment for the candidate.
+
+Target Role: ${params.targetJobTitle}
+Role Description:
+${params.jobDescription.slice(0, 5000)}
+Role Requirements:
+${(params.jobRequirements || 'Not specified').slice(0, 3000)}
+
+Candidate Headline: ${params.candidateHeadline || 'Not provided'}
+Candidate Listed Skills: ${(params.candidateSkills || []).join(', ') || 'None listed'}
+Candidate Summary: ${(params.candidateAbout || '').slice(0, 1200) || 'Not provided'}
+Candidate CV Text:
+${params.cvText.slice(0, 8000) || 'No CV file text provided'}`,
+    config: {
+      systemInstruction:
+        'You are an experienced executive career strategist and ATS specialist. Evaluate CV-to-job alignment objectively using only evidence present in the candidate CV/profile vs. the job requirements.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          matchScore: {
+            type: Type.INTEGER,
+            description: 'Overall alignment score from 0 to 100 based on skills, experience, and domain fit.',
+          },
+          summary: {
+            type: Type.STRING,
+            description: 'Concise 2-3 sentence executive summary of job fit.',
+          },
+          strengths: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Matched qualifications, skills, and achievements backed by the CV.',
+          },
+          weaknesses: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Missing skills, experience gaps, or unclear evidence relative to the role.',
+          },
+          recommendations: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: 'Concrete actions to improve candidacy or CV before applying.',
+          },
+          tailoredBullets: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '3-5 rewritten impact-focused CV bullet points tailored to this specific vacancy.',
+          },
+          matchNotes: {
+            type: Type.STRING,
+            description: 'Short positioning advice for the cover note and recruiter outreach.',
+          },
+        },
+        required: [
+          'matchScore',
+          'summary',
+          'strengths',
+          'weaknesses',
+          'recommendations',
+          'tailoredBullets',
+          'matchNotes',
+        ],
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim());
+  const rawScore = Number(parsed.matchScore ?? 0);
+  const matchScore = Number.isFinite(rawScore) ? Math.max(0, Math.min(100, Math.round(rawScore))) : 0;
+
+  return {
+    matchScore,
+    summary: String(parsed.summary ?? ''),
+    strengths: Array.isArray(parsed.strengths) ? parsed.strengths.map(String) : [],
+    weaknesses: Array.isArray(parsed.weaknesses) ? parsed.weaknesses.map(String) : [],
+    recommendations: Array.isArray(parsed.recommendations) ? parsed.recommendations.map(String) : [],
+    tailoredBullets: Array.isArray(parsed.tailoredBullets) ? parsed.tailoredBullets.map(String) : [],
+    matchNotes: String(parsed.matchNotes ?? ''),
+  };
+}
+
+export async function coachJobSeekerWithGemini(params: {
+  message: string;
+  history: Array<{ role: 'user' | 'assistant'; text: string }>;
+  focusArea?: string;
+  candidateName: string;
+  candidateHeadline?: string;
+  candidateLocation?: string;
+  candidateSkills?: string[];
+  cvText?: string;
+  targetJob?: {
+    title: string;
+    organizationName: string;
+    description: string;
+    requirements: string;
+  } | null;
+}) {
+  const ai = getAiClient();
+  const historyTranscript = params.history
+    .slice(-8)
+    .map((m) => `${m.role === 'user' ? 'Candidate' : 'Coach'}: ${m.text}`)
+    .join('\n');
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `You are coaching ${params.candidateName}.
+Focus Area: ${params.focusArea || 'General Career & Job Strategy'}
+Candidate Headline: ${params.candidateHeadline || 'Not specified'}
+Location: ${params.candidateLocation || 'Not specified'}
+Listed Skills: ${(params.candidateSkills || []).join(', ') || 'None listed'}
+${params.cvText ? `\nActive CV Extract:\n${params.cvText.slice(0, 6000)}` : '\nActive CV Extract: No CV uploaded yet.'}
+${
+  params.targetJob
+    ? `\nTarget Vacancy:\nRole: ${params.targetJob.title} at ${params.targetJob.organizationName}\nDescription: ${params.targetJob.description.slice(0, 2500)}\nRequirements: ${params.targetJob.requirements.slice(0, 1500)}`
+    : ''
+}
+${historyTranscript ? `\nRecent Coaching Conversation:\n${historyTranscript}` : ''}
+
+Latest Candidate Question / Request:
+${params.message}`,
+    config: {
+      systemInstruction:
+        'You are ResuMind AI Job Coach, a pragmatic, encouraging, and deeply practical career coach. Ground every piece of advice in the candidate profile, CV extract, and target vacancy when provided. Give specific wording, quantifiable impact framing, salary/negotiation tactics, or interview prep rather than generic platitudes.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          reply: {
+            type: Type.STRING,
+            description: 'Clear, structured coaching response in markdown-free plain paragraphs or crisp bullet points.',
+          },
+          actionSteps: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-4 immediate concrete next steps the candidate can execute today.',
+          },
+          suggestedPrompts: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-3 natural follow-up questions the candidate might ask next.',
+          },
+        },
+        required: ['reply', 'actionSteps', 'suggestedPrompts'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim());
+  return {
+    reply: String(parsed.reply ?? ''),
+    actionSteps: Array.isArray(parsed.actionSteps) ? parsed.actionSteps.map(String) : [],
+    suggestedPrompts: Array.isArray(parsed.suggestedPrompts)
+      ? parsed.suggestedPrompts.map(String)
+      : [],
+  };
+}
+
+export async function evaluateInterviewAnswerWithGemini(params: {
+  targetRole: string;
+  experienceLevel: string;
+  category: string;
+  question: string;
+  answer: string;
+  cvText?: string;
+}) {
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `Evaluate a candidate's practice interview response.
+
+Role: ${params.targetRole} (${params.experienceLevel} level)
+Question Category: ${params.category}
+Interview Question: ${params.question}
+Candidate Answer:
+${params.answer}
+${params.cvText ? `\nCandidate CV Reference:\n${params.cvText.slice(0, 3500)}` : ''}`,
+    config: {
+      systemInstruction:
+        'You are a senior hiring panel interviewer and interview coach. Evaluate answers using STAR clarity, technical/domain depth, concrete outcomes, and communication precision. Be encouraging yet specific.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          score: {
+            type: Type.INTEGER,
+            description: 'Answer quality rating from 1 to 10.',
+          },
+          evaluation: {
+            type: Type.STRING,
+            description: 'Balanced assessment highlighting what worked well and what missed the mark.',
+          },
+          improvements: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            description: '2-4 specific ways to strengthen this answer or metrics to include.',
+          },
+        },
+        required: ['score', 'evaluation', 'improvements'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim());
+  const rawScore = Number(parsed.score ?? 5);
+  return {
+    score: Number.isFinite(rawScore) ? Math.max(1, Math.min(10, Math.round(rawScore))) : 5,
+    evaluation: String(parsed.evaluation ?? ''),
+    improvements: Array.isArray(parsed.improvements) ? parsed.improvements.map(String) : [],
+  };
+}
+
+export async function generateCoverLetterWithGemini(params: {
+  candidateName: string;
+  candidateHeadline?: string;
+  candidateSkills?: string[];
+  cvText?: string;
+  jobTitle: string;
+  organizationName: string;
+  jobDescription: string;
+  jobRequirements?: string;
+}) {
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `Write a crisp, persuasive, authentic cover note (150-240 words) for a job application. Do not use placeholders like [Your Name] or clichés.
+
+Candidate Name: ${params.candidateName}
+Headline: ${params.candidateHeadline || 'Professional'}
+Skills: ${(params.candidateSkills || []).join(', ') || 'See CV'}
+CV Extract:
+${(params.cvText || '').slice(0, 5000) || 'No CV uploaded; rely on headline and skills.'}
+
+Target Role: ${params.jobTitle}
+Employer: ${params.organizationName}
+Job Description:
+${params.jobDescription.slice(0, 3000)}
+Requirements:
+${(params.jobRequirements || '').slice(0, 2000)}`,
+    config: {
+      systemInstruction:
+        'You are an expert career writer. Draft genuine, concise application cover notes that connect real evidence from the candidate CV/profile directly to the employer role.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          coverNote: { type: Type.STRING },
+        },
+        required: ['coverNote'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim());
+  return {
+    coverNote: String(parsed.coverNote ?? ''),
+  };
+}
+

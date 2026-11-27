@@ -117,6 +117,7 @@ export const profiles = pgTable(
     visibility: text('visibility').notNull().default('public'), // 'public' | 'connections' | 'private'
     showEmail: boolean('show_email').notNull().default(false),
     openToWork: boolean('open_to_work').notNull().default(true),
+    readReceiptsEnabled: boolean('read_receipts_enabled').notNull().default(true),
     experiences: jsonb('experiences').$type<ExperienceItem[]>().notNull().default([]),
     education: jsonb('education').$type<EducationItem[]>().notNull().default([]),
     skills: jsonb('skills').$type<string[]>().notNull().default([]),
@@ -205,6 +206,8 @@ export const posts = pgTable(
     repostOfId: integer('repost_of_id'),
     visibility: text('visibility').notNull().default('public'), // 'public' | 'connections'
     moderationStatus: text('moderation_status').notNull().default('approved'), // 'approved' | 'flagged' | 'removed'
+    viewsCount: integer('views_count').notNull().default(0),
+    clicksCount: integer('clicks_count').notNull().default(0),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
@@ -244,6 +247,25 @@ export const savedPosts = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [uniqueIndex('saved_post_unique_idx').on(table.postId, table.userId)]
+);
+
+export const postAnalyticsEvents = pgTable(
+  'post_analytics_events',
+  {
+    id: serial('id').primaryKey(),
+    postId: integer('post_id')
+      .references(() => posts.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    eventType: text('event_type').notNull(), // 'view' | 'click'
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('post_analytics_post_idx').on(table.postId),
+    index('post_analytics_user_post_idx').on(table.postId, table.userId, table.eventType),
+  ]
 );
 
 export const comments = pgTable(
@@ -397,6 +419,7 @@ export const cvDocuments = pgTable(
     fileName: text('file_name').notNull(),
     mimeType: text('mime_type').notNull(),
     fileSize: integer('file_size').notNull(),
+    storageKey: text('storage_key').notNull().default(''),
     extractedText: text('extracted_text').notNull().default(''),
     isPrimary: boolean('is_primary').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -444,6 +467,10 @@ export const cvAnalyses = pgTable(
     cvDocumentId: integer('cv_document_id').references(() => cvDocuments.id, {
       onDelete: 'set null',
     }),
+    jobId: integer('job_id').references(() => jobs.id, {
+      onDelete: 'set null',
+    }),
+    matchScore: integer('match_score').notNull().default(0),
     targetJobTitle: text('target_job_title').notNull().default(''),
     jobDescription: text('job_description').notNull().default(''),
     summary: text('summary').notNull(),

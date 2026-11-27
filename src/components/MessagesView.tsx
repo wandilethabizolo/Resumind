@@ -3,11 +3,14 @@ import {
   ArrowLeft,
   Ban,
   Check,
+  CheckCheck,
   ChevronUp,
+  EyeOff,
   Flag,
   MessageSquarePlus,
   Search,
   Send,
+  Settings,
   Sparkles,
   Trash2,
   X,
@@ -27,7 +30,8 @@ interface ConversationRow {
     fullName: string;
     headline: string;
     avatarUrl: string;
-    lastReadAt: string;
+    lastReadAt: string | null;
+    readReceiptsEnabled?: boolean;
   } | null;
   lastMessage: {
     id: number;
@@ -84,7 +88,8 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   onClearInitialRecipient,
   onViewProfile,
 }) => {
-  const { user, organizations, socket, apiFetch, setUnreadMessages } = useAuth();
+  const { user, profile, organizations, socket, apiFetch, refreshSession, setUnreadMessages } =
+    useAuth();
   const [conversations, setConversations] = useState<ConversationRow[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
   const [mobileShowThread, setMobileShowThread] = useState(false);
@@ -97,8 +102,17 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   const [filterTab, setFilterTab] = useState<'inbox' | 'requests'>('inbox');
   const [convSearch, setConvSearch] = useState('');
 
+  // Read receipts & settings popover state
+  const [readReceiptsEnabled, setReadReceiptsEnabled] = useState<boolean>(
+    profile?.readReceiptsEnabled ?? true
+  );
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [savingReadReceipts, setSavingReadReceipts] = useState(false);
+  const settingsBoxRef = useRef<HTMLDivElement | null>(null);
+  const readReceiptsRef = useRef<boolean>(profile?.readReceiptsEnabled ?? true);
+
   // Real-time typing & confirmation states
-  const [peerTyping, setPeerTyping] = useState(false);
+  const [typingByConv, setTypingByConv] = useState<Record<number, boolean>>({});
   const [confirmBlockPeerId, setConfirmBlockPeerId] = useState<number | null>(null);
   const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<number | null>(null);
   const [confirmDeleteMsgId, setConfirmDeleteMsgId] = useState<number | null>(null);
@@ -115,16 +129,39 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
   const endRef = useRef<HTMLDivElement | null>(null);
   const typingTimeoutRef = useRef<number | null>(null);
-  const peerTypingTimerRef = useRef<number | null>(null);
+  const lastTypingEmitRef = useRef<number>(0);
+  const peerTypingTimersRef = useRef<Record<number, number>>({});
+
+  useEffect(() => {
+    const enabled = profile?.readReceiptsEnabled ?? true;
+    setReadReceiptsEnabled(enabled);
+    readReceiptsRef.current = enabled;
+  }, [profile?.readReceiptsEnabled]);
+
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onDocClick = (e: MouseEvent) => {
+      if (settingsBoxRef.current && !settingsBoxRef.current.contains(e.target as Node)) {
+        setSettingsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, [settingsOpen]);
 
   const loadConversations = useCallback(async () => {
     try {
       const data = await apiFetch<{
         conversations: ConversationRow[];
         totalUnreadMessages?: number;
+        readReceiptsEnabled?: boolean;
       }>('/api/conversations');
       const list = data.conversations || [];
       setConversations(list);
+      if (typeof data.readReceiptsEnabled === 'boolean') {
+        setReadReceiptsEnabled(data.readReceiptsEnabled);
+        readReceiptsRef.current = data.readReceiptsEnabled;
+      }
       if (typeof data.totalUnreadMessages === 'number') {
         setUnreadMessages(data.totalUnreadMessages);
       }
@@ -197,21 +234,60 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
   }, [apiFetch, initialRecipientId, loadConversations, onClearInitialRecipient]);
 
   useEffect(() => {
+    if (!socket) return;
+
+    const handleTyping = (payload: {
+      conversationId: number;
+      userId: number;
+      isTyping: boolean;
+    }) => {
+      if (payload.userId === user?.id) return;
+      const convId = payload.conversationId;
+      if (peerTypingTimersRef.current[convId]) {
+        window.clearTimeout(peerTypingTimersRef.current[convId]);
+        delete peerTypingTimersRef.current[convId];
+      }
+      setTypingByConv((prev) => ({ ...prev, [convId]: payload.isTyping }));
+      if (payload.isTyping) {
+        peerTypingTimersRef.current[convId] = window.setTimeout(() => {
+          setTypingByConv((prev) => ({ ...prev, [convId]: false }));
+          delete peerTypingTimersRef.current[convId];
+        }, 3500);
+      }
+    };
+
+    socket.on('conversation:typing', handleTyping);
+    return () => {
+      socket.off('conversation:typing', handleTyping);
+      Object.values(peerTypingTimersRef.current).forEach((t) => window.clearTimeout(t));
+      peerTypingTimersRef.current = {};
+    };
+  }, [socket, user?.id]);
+
+  useEffect(() => {
     if (!activeId) return;
-    setPeerTyping(false);
     setConfirmBlockPeerId(null);
     setConfirmDeleteConvId(null);
     setConfirmDeleteMsgId(null);
     loadMessages(activeId);
 
     if (socket) {
-      socket.emit('conversation:join', activeId);
+      const joinActiveRoom = () => {
+        socket.emit('conversation:join', activeId);
+      };
+      joinActiveRoom();
 
       const handleNew = (msg: ChatMessage) => {
+        if (msg.senderId !== user?.id) {
+          if (peerTypingTimersRef.current[msg.conversationId]) {
+            window.clearTimeout(peerTypingTimersRef.current[msg.conversationId]);
+            delete peerTypingTimersRef.current[msg.conversationId];
+          }
+          setTypingByConv((prev) => ({ ...prev, [msg.conversationId]: false }));
+        }
         if (msg.conversationId === activeId) {
           setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
           if (msg.senderId !== user?.id) {
-            setPeerTyping(false);
             apiFetch(`/api/conversations/${activeId}/read`, { method: 'POST' }).catch(() => {});
           }
         }
@@ -230,6 +306,7 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         userId: number;
         readAt: string;
       }) => {
+        if (!readReceiptsRef.current) return;
         if (payload.conversationId === activeId && payload.userId !== user?.id) {
           setConversations((prev) =>
             prev.map((c) =>
@@ -241,33 +318,51 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
         }
       };
 
-      const handleTyping = (payload: {
+      const handleReadReceiptSetting = (payload: {
         conversationId: number;
         userId: number;
-        isTyping: boolean;
+        readReceiptsEnabled: boolean;
       }) => {
-        if (payload.conversationId !== activeId || payload.userId === user?.id) return;
-        setPeerTyping(payload.isTyping);
-        if (peerTypingTimerRef.current) window.clearTimeout(peerTypingTimerRef.current);
-        if (payload.isTyping) {
-          peerTypingTimerRef.current = window.setTimeout(() => setPeerTyping(false), 3500);
+        if (payload.userId === user?.id) return;
+        if (!payload.readReceiptsEnabled) {
+          setConversations((prev) =>
+            prev.map((c) =>
+              c.peer && c.peer.userId === payload.userId
+                ? {
+                    ...c,
+                    peer: { ...c.peer, readReceiptsEnabled: false, lastReadAt: null },
+                  }
+                : c
+            )
+          );
+        } else {
+          loadConversations();
         }
       };
 
+      socket.on('connect', joinActiveRoom);
       socket.on('message:new', handleNew);
       socket.on('message:deleted', handleDeleted);
       socket.on('conversation:read', handleRead);
-      socket.on('conversation:typing', handleTyping);
+      socket.on('conversation:read_receipt_setting', handleReadReceiptSetting);
       return () => {
+        if (typingTimeoutRef.current) {
+          window.clearTimeout(typingTimeoutRef.current);
+          typingTimeoutRef.current = null;
+        }
+        lastTypingEmitRef.current = 0;
         socket.emit('conversation:typing', { conversationId: activeId, isTyping: false });
         socket.emit('conversation:leave', activeId);
+        socket.off('connect', joinActiveRoom);
         socket.off('message:new', handleNew);
         socket.off('message:deleted', handleDeleted);
         socket.off('conversation:read', handleRead);
-        socket.off('conversation:typing', handleTyping);
+        socket.off('conversation:read_receipt_setting', handleReadReceiptSetting);
       };
     }
   }, [activeId, apiFetch, loadConversations, loadMessages, socket, user?.id]);
+
+  const peerTyping = activeId ? Boolean(typingByConv[activeId]) : false;
 
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -336,15 +431,23 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
 
   const emitTyping = (isTyping: boolean) => {
     if (!socket || !activeId) return;
+    if (isTyping) {
+      const now = Date.now();
+      if (now - lastTypingEmitRef.current < 1000) return;
+      lastTypingEmitRef.current = now;
+    } else {
+      lastTypingEmitRef.current = 0;
+    }
     socket.emit('conversation:typing', { conversationId: activeId, isTyping });
   };
 
   const handleDraftChange = (value: string) => {
     setDraft(value);
-    emitTyping(value.trim().length > 0);
+    const hasText = value.trim().length > 0;
+    emitTyping(hasText);
     if (typingTimeoutRef.current) window.clearTimeout(typingTimeoutRef.current);
-    if (value.trim()) {
-      typingTimeoutRef.current = window.setTimeout(() => emitTyping(false), 2200);
+    if (hasText) {
+      typingTimeoutRef.current = window.setTimeout(() => emitTyping(false), 2500);
     }
   };
 
@@ -452,6 +555,25 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
     }
   };
 
+  const handleToggleReadReceipts = async () => {
+    const next = !readReceiptsEnabled;
+    setSavingReadReceipts(true);
+    setError('');
+    try {
+      await apiFetch('/api/profiles/me', {
+        method: 'PUT',
+        body: JSON.stringify({ readReceiptsEnabled: next }),
+      });
+      setReadReceiptsEnabled(next);
+      readReceiptsRef.current = next;
+      await Promise.all([refreshSession(), loadConversations()]);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Unable to update read receipt setting');
+    } finally {
+      setSavingReadReceipts(false);
+    }
+  };
+
   const quickTemplates = [
     ...(organizations.length > 0
       ? [
@@ -531,6 +653,67 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                     </button>
                   </div>
                 )}
+                <div className="relative" ref={settingsBoxRef}>
+                  <button
+                    type="button"
+                    onClick={() => setSettingsOpen((v) => !v)}
+                    title="Messaging settings"
+                    aria-label="Messaging settings"
+                    aria-expanded={settingsOpen}
+                    className={`rounded-lg border p-1.5 transition-colors ${
+                      settingsOpen || !readReceiptsEnabled
+                        ? 'border-[#0F5C4D]/40 bg-emerald-50/70 text-[#0F5C4D] dark:border-emerald-700 dark:bg-slate-800 dark:text-emerald-400'
+                        : 'border-slate-200 text-slate-500 hover:text-slate-800 dark:border-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <Settings className="h-3.5 w-3.5" />
+                  </button>
+                  {settingsOpen && (
+                    <div className="absolute right-0 top-full z-30 mt-2 w-72 rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg dark:border-slate-700 dark:bg-slate-900">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                            Read Receipts
+                          </p>
+                          <p className="mt-0.5 text-[11px] leading-snug text-slate-500 dark:text-slate-400">
+                            Let connected participants see when you read their messages. Turning
+                            this off also hides others&apos; read receipts.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={readReceiptsEnabled}
+                          aria-label="Toggle read receipts"
+                          disabled={savingReadReceipts}
+                          onClick={handleToggleReadReceipts}
+                          className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus-visible:outline-2 focus-visible:outline-[#0F5C4D] disabled:opacity-50 ${
+                            readReceiptsEnabled ? 'bg-[#0F5C4D]' : 'bg-slate-300 dark:bg-slate-700'
+                          }`}
+                        >
+                          <span
+                            className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                              readReceiptsEnabled ? 'translate-x-4' : 'translate-x-0'
+                            }`}
+                          />
+                        </button>
+                      </div>
+                      <div className="mt-2.5 flex items-center gap-1.5 border-t border-slate-100 pt-2 text-[11px] text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                        {readReceiptsEnabled ? (
+                          <>
+                            <CheckCheck className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+                            <span>Read receipts are currently on</span>
+                          </>
+                        ) : (
+                          <>
+                            <EyeOff className="h-3.5 w-3.5 text-slate-400" />
+                            <span>Read receipts are turned off</span>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => setNewChatOpen(true)}
@@ -623,9 +806,15 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                     </div>
                     <div className="mt-0.5 flex items-center justify-between gap-2">
                       <p className="truncate text-xs text-slate-500">
-                        {conv.lastMessage
-                          ? `${conv.lastMessage.senderId === user?.id ? 'You: ' : ''}${conv.lastMessage.content}`
-                          : conv.peer?.headline || 'New conversation'}
+                        {typingByConv[conv.id] ? (
+                          <span className="font-medium text-[#0F5C4D] dark:text-emerald-400">
+                            is typing...
+                          </span>
+                        ) : conv.lastMessage ? (
+                          `${conv.lastMessage.senderId === user?.id ? 'You: ' : ''}${conv.lastMessage.content}`
+                        ) : (
+                          conv.peer?.headline || 'New conversation'
+                        )}
                       </p>
                       {conv.unreadCount > 0 && (
                         <span className="shrink-0 rounded-full bg-[#0F5C4D] px-1.5 py-0.5 font-mono text-[10px] font-semibold leading-none text-white tabular-nums">
@@ -684,10 +873,19 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                         {activeConv.peer?.fullName}
                       </h2>
                     )}
-                    <p className="truncate text-xs text-slate-500">
+                    <p aria-live="polite" className="truncate text-xs text-slate-500">
                       {peerTyping ? (
-                        <span className="font-medium text-[#0F5C4D] dark:text-emerald-400">
-                          Typing...
+                        <span className="inline-flex items-center gap-1.5 font-medium text-[#0F5C4D] dark:text-emerald-400">
+                          <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.25s]" />
+                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-current [animation-delay:-0.12s]" />
+                            <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-current" />
+                          </span>
+                          <span>
+                            {activeConv.peer?.fullName?.split(' ')[0]
+                              ? `${activeConv.peer.fullName.split(' ')[0]} is typing...`
+                              : 'is typing...'}
+                          </span>
                         </span>
                       ) : (
                         activeConv.peer?.headline
@@ -834,8 +1032,11 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                 ) : (
                   messages.map((m, idx) => {
                     const isMine = m.senderId === user?.id;
+                    const canShowReceipts =
+                      readReceiptsEnabled && activeConv.peer?.readReceiptsEnabled !== false;
                     const readByPeer =
                       isMine &&
+                      canShowReceipts &&
                       activeConv.peer?.lastReadAt &&
                       new Date(activeConv.peer.lastReadAt) >= new Date(m.createdAt);
 
@@ -868,12 +1069,47 @@ export const MessagesView: React.FC<MessagesViewProps> = ({
                             {m.content}
                           </div>
                           <div className="mt-1 flex items-center gap-2">
-                            <span className="font-mono text-[11px] text-slate-400 tabular-nums">
-                              {new Date(m.createdAt).toLocaleTimeString([], {
-                                hour: '2-digit',
-                                minute: '2-digit',
-                              })}
-                              {isMine && readByPeer ? ' · Read' : ''}
+                            <span className="inline-flex items-center gap-1 font-mono text-[11px] text-slate-400 tabular-nums">
+                              <span>
+                                {new Date(m.createdAt).toLocaleTimeString([], {
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })}
+                              </span>
+                              {isMine &&
+                                (canShowReceipts ? (
+                                  readByPeer ? (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 font-sans font-medium text-[#0F5C4D] dark:text-emerald-400"
+                                      title={`Read ${new Date(
+                                        activeConv.peer!.lastReadAt!
+                                      ).toLocaleString()}`}
+                                    >
+                                      <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>Read</span>
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="inline-flex items-center gap-0.5 font-sans text-slate-400"
+                                      title="Sent"
+                                    >
+                                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                      <span>Sent</span>
+                                    </span>
+                                  )
+                                ) : (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 font-sans text-slate-400"
+                                    title={
+                                      !readReceiptsEnabled
+                                        ? 'Sent (read receipts turned off)'
+                                        : 'Sent'
+                                    }
+                                  >
+                                    <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                                    <span>Sent</span>
+                                  </span>
+                                ))}
                             </span>
                             {isMine &&
                               (confirmDeleteMsgId === m.id ? (

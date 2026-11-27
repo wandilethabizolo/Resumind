@@ -3,12 +3,14 @@ import {
   Bell,
   Briefcase,
   Building2,
+  Compass,
   Home,
   LogOut,
   Menu,
   MessageSquare,
   Moon,
   Search,
+  Settings,
   Sun,
   TrendingUp,
   User,
@@ -21,6 +23,7 @@ import { LandingView } from './components/LandingView';
 import { HomeFeed } from './components/HomeFeed';
 import { NetworkView } from './components/NetworkView';
 import { JobsView } from './components/JobsView';
+import { CareerCoachView } from './components/CareerCoachView';
 import { MessagesView } from './components/MessagesView';
 import { NotificationsView } from './components/NotificationsView';
 import { ProfileView } from './components/ProfileView';
@@ -48,8 +51,12 @@ const AuthenticatedShell: React.FC = () => {
   } = useAuth();
   const [activeTab, setActiveTab] = useState<AppTab>('home');
   const [viewedProfileUserId, setViewedProfileUserId] = useState<number | null>(null);
+  const [profileInitialSubTab, setProfileInitialSubTab] = useState<'profile' | 'security' | undefined>(
+    undefined
+  );
   const [messageRecipientId, setMessageRecipientId] = useState<number | null>(null);
   const [initialJobQuery, setInitialJobQuery] = useState('');
+  const [coachJobId, setCoachJobId] = useState<number | null>(null);
   const [focusedPostId, setFocusedPostId] = useState<number | null>(() => {
     if (typeof window === 'undefined') return null;
     const raw = new URLSearchParams(window.location.search).get('post');
@@ -223,6 +230,7 @@ const AuthenticatedShell: React.FC = () => {
     { id: 'home', label: 'Home', icon: Home },
     { id: 'network', label: 'Network', icon: Users },
     { id: 'jobs', label: 'Jobs', icon: Briefcase },
+    { id: 'coach', label: 'AI Coach', icon: Compass },
     { id: 'messages', label: 'Messages', icon: MessageSquare, badge: unreadMessages },
     { id: 'notifications', label: 'Alerts', icon: Bell, badge: unreadNotifications },
   ];
@@ -697,6 +705,20 @@ const AuthenticatedShell: React.FC = () => {
                     </button>
                     <button
                       type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setViewedProfileUserId(null);
+                        setProfileInitialSubTab('security');
+                        setActiveTab('profile');
+                        setDesktopMenuOpen(false);
+                      }}
+                      className="mt-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
+                    >
+                      <Settings className="h-3.5 w-3.5" />
+                      Settings &amp; Privacy
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => setDark((d) => !d)}
                       className="mt-0.5 flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
                     >
@@ -797,6 +819,17 @@ const AuthenticatedShell: React.FC = () => {
           <JobsView
             initialQuery={initialJobQuery}
             onClearInitialQuery={() => setInitialJobQuery('')}
+            onOpenCoach={(jobId) => {
+              setCoachJobId(jobId);
+              setActiveTab('coach');
+            }}
+          />
+        )}
+        {activeTab === 'coach' && (
+          <CareerCoachView
+            initialJobId={coachJobId}
+            onClearInitialJobId={() => setCoachJobId(null)}
+            onNavigate={handleSelectNav}
           />
         )}
         {activeTab === 'messages' && (
@@ -810,6 +843,8 @@ const AuthenticatedShell: React.FC = () => {
         {activeTab === 'profile' && (
           <ProfileView
             userId={viewedProfileUserId}
+            initialSubTab={profileInitialSubTab}
+            onClearInitialSubTab={() => setProfileInitialSubTab(undefined)}
             onBackToMyProfile={() => setViewedProfileUserId(null)}
             onOpenConversation={handleOpenConversation}
             onViewProfile={handleViewProfile}
@@ -901,6 +936,19 @@ const AuthenticatedShell: React.FC = () => {
             </div>
 
             <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setViewedProfileUserId(null);
+                  setProfileInitialSubTab('security');
+                  setActiveTab('profile');
+                  setMobileMoreOpen(false);
+                }}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-slate-300 py-2 text-xs font-medium text-slate-700 dark:border-slate-700 dark:text-slate-200"
+              >
+                <Settings className="h-4 w-4" />
+                Settings &amp; Privacy
+              </button>
               <button
                 type="button"
                 onClick={() => setDark((d) => !d)}

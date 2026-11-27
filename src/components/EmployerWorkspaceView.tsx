@@ -5,6 +5,7 @@ import {
   Building2,
   Calendar,
   CheckCircle2,
+  Download,
   Edit3,
   FolderPlus,
   MessageSquare,
@@ -19,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { downloadCvDocument } from '../lib/cvFiles';
 import { OrganizationSummary } from '../types';
 
 type SubTab =
@@ -87,7 +89,13 @@ interface OrgApplication {
     skills: string[];
     avatarUrl?: string;
   };
-  cvDocument: { id: number; title: string; fileName: string; extractedText: string } | null;
+  cvDocument: {
+    id: number;
+    title: string;
+    fileName: string;
+    extractedText: string;
+    hasFile?: boolean;
+  } | null;
   history: ApplicationHistoryEntry[];
 }
 
@@ -199,7 +207,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
   onOpenConversation,
   onViewProfile,
 }) => {
-  const { organizations, apiFetch, refreshSession } = useAuth();
+  const { organizations, apiFetch, getAuthHeaders, refreshSession } = useAuth();
   const [selectedOrgId, setSelectedOrgId] = useState<number | null>(organizations[0]?.id ?? null);
   const [subTab, setSubTab] = useState<SubTab>('overview');
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -1839,6 +1847,26 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   <Sparkles className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
                                   {matchingAppId === app.id ? 'Analysing...' : 'AI Skills Match'}
                                 </button>
+                                {app.cvDocument && (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      downloadCvDocument({
+                                        cvId: app.cvDocument!.id,
+                                        fallbackFileName: app.cvDocument!.fileName,
+                                        getAuthHeaders,
+                                      }).catch((err: unknown) =>
+                                        setError(
+                                          err instanceof Error ? err.message : 'Unable to download CV'
+                                        )
+                                      )
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                                  >
+                                    <Download className="h-3.5 w-3.5" />
+                                    Download CV
+                                  </button>
+                                )}
                                 {onOpenConversation && (
                                   <button
                                     type="button"
@@ -1995,9 +2023,29 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
 
                           {selectedApp.cvDocument && (
                             <div>
-                              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-                                Submitted CV ({selectedApp.cvDocument.title})
-                              </h3>
+                              <div className="flex items-center justify-between gap-2">
+                                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                  Submitted CV ({selectedApp.cvDocument.title})
+                                </h3>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    downloadCvDocument({
+                                      cvId: selectedApp.cvDocument!.id,
+                                      fallbackFileName: selectedApp.cvDocument!.fileName,
+                                      getAuthHeaders,
+                                    }).catch((err: unknown) =>
+                                      setError(
+                                        err instanceof Error ? err.message : 'Unable to download CV'
+                                      )
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                                >
+                                  <Download className="h-3 w-3" />
+                                  Download ({selectedApp.cvDocument.fileName})
+                                </button>
+                              </div>
                               <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-200 p-3 text-[11px] text-slate-700 dark:border-slate-800 dark:text-slate-300">
                                 {selectedApp.cvDocument.extractedText}
                               </pre>

@@ -80,16 +80,33 @@ export function initializeSocketServer(httpServer: HttpServer, allowedOrigins: s
 
     socket.on(
       'conversation:typing',
-      (payload: { conversationId?: number; isTyping?: boolean }) => {
+      async (payload: { conversationId?: number; isTyping?: boolean }) => {
         const conversationId = Number(payload?.conversationId);
         if (!Number.isInteger(conversationId) || conversationId <= 0) return;
+
+        const members = await runQuery('socket.typingMembers', () =>
+          db
+            .select({ userId: conversationMembers.userId })
+            .from(conversationMembers)
+            .where(eq(conversationMembers.conversationId, conversationId))
+        );
+        if (!members.some((m) => m.userId === userId)) return;
+
         const room = `conversation:${conversationId}`;
-        if (!socket.rooms.has(room)) return;
-        socket.to(room).emit('conversation:typing', {
+        if (!socket.rooms.has(room)) {
+          socket.join(room);
+        }
+
+        const eventPayload = {
           conversationId,
           userId,
           isTyping: Boolean(payload?.isTyping),
-        });
+        };
+        for (const m of members) {
+          if (m.userId !== userId) {
+            ioInstance?.to(`user:${m.userId}`).emit('conversation:typing', eventPayload);
+          }
+        }
       }
     );
   });

@@ -1,7 +1,18 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { Bookmark, CheckCircle2, Flag, Search, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Bookmark,
+  CheckCircle2,
+  Compass,
+  Flag,
+  Search,
+  Sparkles,
+  Target,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { JobListing } from '../types';
+import { uploadCvDocument } from '../lib/cvFiles';
+import { CvDocumentSummary, CvMatchAnalysis, JobListing } from '../types';
 import { ReportModal } from './ReportModal';
 
 interface ApplicationHistoryItem {
@@ -36,10 +47,15 @@ interface MyApplication {
 interface JobsViewProps {
   initialQuery?: string;
   onClearInitialQuery?: () => void;
+  onOpenCoach?: (jobId: number) => void;
 }
 
-export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitialQuery }) => {
-  const { apiFetch, user, profile } = useAuth();
+export const JobsView: React.FC<JobsViewProps> = ({
+  initialQuery,
+  onClearInitialQuery,
+  onOpenCoach,
+}) => {
+  const { apiFetch, getAuthHeaders, user, profile } = useAuth();
   const [subTab, setSubTab] = useState<'discover' | 'saved' | 'applications'>('discover');
   const [jobs, setJobs] = useState<JobListing[]>([]);
   const [selectedJob, setSelectedJob] = useState<JobListing | null>(null);
@@ -63,12 +79,19 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
   const [postedWithin, setPostedWithin] = useState('');
   const [verifiedOnly, setVerifiedOnly] = useState(false);
 
-  // Apply Modal
+  // Apply Modal & Candidate CV/Match state
   const [applyJob, setApplyJob] = useState<JobListing | null>(null);
   const [coverLetter, setCoverLetter] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [message, setMessage] = useState('');
   const [reportJobId, setReportJobId] = useState<number | null>(null);
+  const [myCvs, setMyCvs] = useState<CvDocumentSummary[]>([]);
+  const [selectedCvId, setSelectedCvId] = useState<number | ''>('');
+  const [uploadingCv, setUploadingCv] = useState(false);
+  const [draftingCoverNote, setDraftingCoverNote] = useState(false);
+  const [analyzingMatchJobId, setAnalyzingMatchJobId] = useState<number | null>(null);
+  const [matchByJobId, setMatchByJobId] = useState<Record<number, CvMatchAnalysis>>({});
+  const cvFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const loadJobs = useCallback(async () => {
     setLoading(true);
@@ -82,14 +105,22 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
       if (postedWithin) qs.set('postedWithin', postedWithin);
       if (verifiedOnly) qs.set('verifiedOnly', 'true');
 
-      const [jobsRes, appsRes] = await Promise.all([
+      const [jobsRes, appsRes, cvsRes] = await Promise.all([
         apiFetch<{ jobs: JobListing[] }>(`/api/jobs?${qs.toString()}`),
         apiFetch<{ applications: MyApplication[] }>('/api/jobs/applications/me'),
+        apiFetch<{ cvs: CvDocumentSummary[] }>('/api/career/cvs').catch(() => ({ cvs: [] })),
       ]);
       const list = jobsRes.jobs || [];
       setJobs(list);
       setSelectedJob((prev) => list.find((j) => j.id === prev?.id) || list[0] || null);
       setMyApps(appsRes.applications || []);
+      const cvList = cvsRes.cvs || [];
+      setMyCvs(cvList);
+      setSelectedCvId((prev) => {
+        if (prev && cvList.some((c) => c.id === prev)) return prev;
+        const primary = cvList.find((c) => c.isPrimary) || cvList[0];
+        return primary ? primary.id : '';
+      });
     } finally {
       setLoading(false);
     }
@@ -113,6 +144,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
       await apiFetch(`/api/jobs/${applyJob.id}/apply`, {
         method: 'POST',
         body: JSON.stringify({
+          cvDocumentId: selectedCvId ? Number(selectedCvId) : null,
           coverLetter,
         }),
       });
@@ -124,6 +156,66 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
       setMessage(err instanceof Error ? err.message : 'Unable to submit application');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleUploadInlineCv = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadingCv(true);
+    setMessage('');
+    try {
+      const uploaded = await uploadCvDocument({
+        file,
+        isPrimary: myCvs.length === 0,
+        getAuthHeaders,
+      });
+      setMyCvs((prev) => [uploaded, ...prev]);
+      setSelectedCvId(uploaded.id);
+      setMessage(`Uploaded "${uploaded.title}" and attached to your application.`);
+    } catch (err: unknown) {
+      setMessage(err instanceof Error ? err.message : 'Unable to upload CV');
+    } finally {
+      setUploadingCv(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleAnalyzeJobMatch = async (jobId: number) => {
+    setAnalyzingMatchJobId(jobId);
+    setMessage('');
+    try {
+      const res = await apiFetch<{ analysis: CvMatchAnalysis }>('/api/career/match-job', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          cvDocumentId: selectedCvId || null,
+        }),
+      });
+      setMatchByJobId((prev) => ({ ...prev, [jobId]: res.analysis }));
+    } catch (err: unknown) {
+      setMessage(err instanceof Error ? err.message : 'Unable to analyze job match');
+    } finally {
+      setAnalyzingMatchJobId(null);
+    }
+  };
+
+  const handleDraftCoverNote = async (jobId: number) => {
+    setDraftingCoverNote(true);
+    setMessage('');
+    try {
+      const res = await apiFetch<{ coverNote: string }>('/api/career/cover-letter', {
+        method: 'POST',
+        body: JSON.stringify({
+          jobId,
+          cvDocumentId: selectedCvId || null,
+        }),
+      });
+      setCoverLetter(res.coverNote);
+    } catch (err: unknown) {
+      setMessage(err instanceof Error ? err.message : 'Unable to draft cover note');
+    } finally {
+      setDraftingCoverNote(false);
     }
   };
 
@@ -433,7 +525,26 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => handleAnalyzeJobMatch(selectedJob.id)}
+                        disabled={analyzingMatchJobId === selectedJob.id}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200"
+                      >
+                        <Target className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+                        {analyzingMatchJobId === selectedJob.id ? 'Matching...' : 'Check Match'}
+                      </button>
+                      {onOpenCoach && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenCoach(selectedJob.id)}
+                          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200"
+                        >
+                          <Compass className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+                          AI Coach
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => handleToggleSave(selectedJob.id)}
@@ -465,6 +576,34 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
                     </div>
                   </div>
 
+                  {matchByJobId[selectedJob.id] && (
+                    <div className="mt-4 space-y-2 rounded-lg border border-emerald-200 bg-emerald-50/70 p-4 text-xs dark:border-emerald-900 dark:bg-emerald-950/40">
+                      <div className="flex items-center justify-between gap-3">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          AI CV-to-Job Match Analysis
+                        </span>
+                        <span className="font-mono text-sm font-bold text-[#0F5C4D] tabular-nums dark:text-emerald-400">
+                          {matchByJobId[selectedJob.id].matchScore}% Fit
+                        </span>
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300">
+                        {matchByJobId[selectedJob.id].summary}
+                      </p>
+                      {matchByJobId[selectedJob.id].strengths.length > 0 && (
+                        <p className="text-slate-700 dark:text-slate-300">
+                          <strong>Matched:</strong>{' '}
+                          {matchByJobId[selectedJob.id].strengths.slice(0, 4).join(' · ')}
+                        </p>
+                      )}
+                      {matchByJobId[selectedJob.id].weaknesses.length > 0 && (
+                        <p className="text-slate-700 dark:text-slate-300">
+                          <strong>Gaps to highlight:</strong>{' '}
+                          {matchByJobId[selectedJob.id].weaknesses.slice(0, 3).join(' · ')}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   <div className="mt-5 space-y-5 text-sm leading-relaxed text-slate-700 dark:text-slate-300">
                     <div>
                       <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
@@ -493,7 +632,7 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
       {/* Apply Modal */}
       {applyJob && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/50 p-4">
-          <div className="w-full max-w-lg rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900">
             <h3 className="text-base font-semibold text-slate-900 dark:text-white">
               Apply for {applyJob.title}
             </h3>
@@ -520,9 +659,56 @@ export const JobsView: React.FC<JobsViewProps> = ({ initialQuery, onClearInitial
 
             <form onSubmit={handleApplySubmit} className="mt-4 space-y-4">
               <div>
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Cover Note
-                </label>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Attach Resume / CV (PDF, DOCX, TXT)
+                  </label>
+                  <button
+                    type="button"
+                    disabled={uploadingCv}
+                    onClick={() => cvFileInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F5C4D] hover:underline disabled:opacity-50 dark:text-emerald-400"
+                  >
+                    <Upload className="h-3 w-3" />
+                    {uploadingCv ? 'Uploading...' : 'Upload New CV'}
+                  </button>
+                  <input
+                    ref={cvFileInputRef}
+                    type="file"
+                    accept=".pdf,.docx,.txt,.md"
+                    onChange={handleUploadInlineCv}
+                    className="hidden"
+                  />
+                </div>
+                <select
+                  value={selectedCvId}
+                  onChange={(e) => setSelectedCvId(e.target.value ? Number(e.target.value) : '')}
+                  className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                >
+                  <option value="">No CV file attached (Profile snapshot only)</option>
+                  {myCvs.map((cv) => (
+                    <option key={cv.id} value={cv.id}>
+                      {cv.title} ({cv.fileName}){cv.isPrimary ? ' — Primary' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between gap-2">
+                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Cover Note
+                  </label>
+                  <button
+                    type="button"
+                    disabled={draftingCoverNote}
+                    onClick={() => handleDraftCoverNote(applyJob.id)}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F5C4D] hover:underline disabled:opacity-50 dark:text-emerald-400"
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    {draftingCoverNote ? 'Drafting...' : 'AI Draft Cover Note'}
+                  </button>
+                </div>
                 <textarea
                   rows={5}
                   value={coverLetter}

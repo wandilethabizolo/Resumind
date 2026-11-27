@@ -3,7 +3,7 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import multer from 'multer';
-import { and, desc, eq, inArray, or } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, runQuery } from '../../db/index.ts';
 import {
@@ -12,6 +12,7 @@ import {
   comments,
   connections,
   organizations,
+  postAnalyticsEvents,
   postReactions,
   posts,
   profiles,
@@ -687,6 +688,162 @@ router.post('/:id/save', requireAuth, async (req: AuthRequest, res) => {
     db.insert(savedPosts).values({ postId, userId })
   );
   res.json({ saved: true });
+});
+
+router.post('/:id/track', requireAuth, async (req: AuthRequest, res) => {
+  const postId = Number(req.params.id);
+  const parsed = z.object({ event: z.enum(['view', 'click']) }).safeParse(req.body);
+  if (!Number.isInteger(postId) || postId <= 0 || !parsed.success) {
+    return res.status(400).json({ error: 'Invalid analytics tracking request' });
+  }
+
+  const userId = req.dbUser!.id;
+  const postRows = await runQuery('feed.trackFindPost', () =>
+    db
+      .select({ id: posts.id, viewsCount: posts.viewsCount, clicksCount: posts.clicksCount })
+      .from(posts)
+      .where(and(eq(posts.id, postId), eq(posts.moderationStatus, 'approved')))
+      .limit(1)
+  );
+  if (!postRows[0]) {
+    return res.status(404).json({ error: 'Post not found' });
+  }
+
+  const eventType = parsed.data.event;
+  if (eventType === 'view') {
+    const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000);
+    const recentView = await runQuery('feed.checkRecentView', () =>
+      db
+        .select({ id: postAnalyticsEvents.id })
+        .from(postAnalyticsEvents)
+        .where(
+          and(
+            eq(postAnalyticsEvents.postId, postId),
+            eq(postAnalyticsEvents.userId, userId),
+            eq(postAnalyticsEvents.eventType, 'view'),
+            gt(postAnalyticsEvents.createdAt, fifteenMinutesAgo)
+          )
+        )
+        .limit(1)
+    );
+    if (recentView[0]) {
+      return res.json({
+        tracked: false,
+        viewsCount: postRows[0].viewsCount,
+        clicksCount: postRows[0].clicksCount,
+      });
+    }
+  }
+
+  await runQuery('feed.insertAnalyticsEvent', () =>
+    db.insert(postAnalyticsEvents).values({ postId, userId, eventType })
+  );
+
+  const [updated] = await runQuery('feed.incrementCounter', () =>
+    db
+      .update(posts)
+      .set(
+        eventType === 'view'
+          ? { viewsCount: sql`${posts.viewsCount} + 1` }
+          : { clicksCount: sql`${posts.clicksCount} + 1` }
+      )
+      .where(eq(posts.id, postId))
+      .returning({ viewsCount: posts.viewsCount, clicksCount: posts.clicksCount })
+  );
+
+  res.json({
+    tracked: true,
+    viewsCount: updated?.viewsCount ?? postRows[0].viewsCount,
+    clicksCount: updated?.clicksCount ?? postRows[0].clicksCount,
+  });
+});
+
+router.get('/:id/analytics', requireAuth, async (req: AuthRequest, res) => {
+  const postId = Number(req.params.id);
+  if (!Number.isInteger(postId) || postId <= 0) {
+    return res.status(400).json({ error: 'Invalid post ID' });
+  }
+
+  const postRows = await runQuery('feed.analyticsFindPost', () =>
+    db.select().from(posts).where(eq(posts.id, postId)).limit(1)
+  );
+  if (!postRows[0]) {
+    return res.status(404).json({ error: 'Post not found' });
+  }
+
+  const post = postRows[0];
+  const isStaff = ['moderator', 'admin', 'superadmin'].includes(req.dbUser!.role);
+  if (post.authorId !== req.dbUser!.id && !isStaff) {
+    return res.status(403).json({ error: 'You can only view analytics for your own posts' });
+  }
+
+  const [viewEventRows, reactionRows, commentRows, saveRows, repostRows] = await Promise.all([
+    runQuery('feed.analyticsViews', () =>
+      db
+        .select({ userId: postAnalyticsEvents.userId })
+        .from(postAnalyticsEvents)
+        .where(
+          and(eq(postAnalyticsEvents.postId, postId), eq(postAnalyticsEvents.eventType, 'view'))
+        )
+    ),
+    runQuery('feed.analyticsReactions', () =>
+      db.select({ type: postReactions.type }).from(postReactions).where(eq(postReactions.postId, postId))
+    ),
+    runQuery('feed.analyticsComments', () =>
+      db
+        .select({ id: comments.id })
+        .from(comments)
+        .where(and(eq(comments.postId, postId), eq(comments.moderationStatus, 'approved')))
+    ),
+    runQuery('feed.analyticsSaves', () =>
+      db.select({ id: savedPosts.id }).from(savedPosts).where(eq(savedPosts.postId, postId))
+    ),
+    runQuery('feed.analyticsReposts', () =>
+      db
+        .select({ id: posts.id })
+        .from(posts)
+        .where(and(eq(posts.repostOfId, postId), eq(posts.moderationStatus, 'approved')))
+    ),
+  ]);
+
+  const uniqueViewers = new Set(viewEventRows.map((v) => v.userId)).size;
+  const reactionBreakdown: Record<string, number> = {};
+  for (const r of reactionRows) {
+    reactionBreakdown[r.type] = (reactionBreakdown[r.type] ?? 0) + 1;
+  }
+
+  const reactionsCount = reactionRows.length;
+  const commentsCount = commentRows.length;
+  const savesCount = saveRows.length;
+  const repostsCount = repostRows.length;
+  const totalEngagements = reactionsCount + commentsCount + savesCount + repostsCount;
+  const viewsCount = Math.max(post.viewsCount, uniqueViewers);
+  const clicksCount = post.clicksCount;
+  const ctr = viewsCount > 0 ? Number(((clicksCount / viewsCount) * 100).toFixed(1)) : 0;
+  const engagementRate =
+    viewsCount > 0 ? Number((((totalEngagements + clicksCount) / viewsCount) * 100).toFixed(1)) : 0;
+
+  res.json({
+    analytics: {
+      postId: post.id,
+      contentPreview:
+        post.content.length > 140 ? `${post.content.slice(0, 140).trim()}...` : post.content,
+      topic: post.topic,
+      visibility: post.visibility,
+      createdAt: post.createdAt,
+      viewsCount,
+      uniqueViewers,
+      clicksCount,
+      reactionsCount,
+      reactionBreakdown,
+      commentsCount,
+      savesCount,
+      repostsCount,
+      totalEngagements,
+      ctr,
+      engagementRate,
+    },
+  });
 });
 
 router.get('/:id/comments', requireAuth, async (req: AuthRequest, res) => {
