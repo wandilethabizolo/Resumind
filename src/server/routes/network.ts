@@ -4,6 +4,7 @@ import { z } from 'zod';
 import { db, runQuery } from '../../db/index.ts';
 import { blocks, connections, follows, profiles, users } from '../../db/schema.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
+import { enforceDailyConnectionInviteLimit } from '../services/limits.ts';
 import { createNotification } from '../services/notifications.ts';
 
 const router = Router();
@@ -111,81 +112,89 @@ router.get('/overview', requireAuth, async (req: AuthRequest, res) => {
 });
 
 router.post('/connect', requireAuth, async (req: AuthRequest, res) => {
-  const parsed = z.object({ recipientId: z.number().int().positive() }).safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid recipientId' });
-  }
-  const userId = req.dbUser!.id;
-  const recipientId = parsed.data.recipientId;
-  if (recipientId === userId) {
-    return res.status(400).json({ error: 'Cannot connect with yourself' });
-  }
-
-  const blocked = await runQuery('network.checkBlock', () =>
-    db
-      .select()
-      .from(blocks)
-      .where(
-        or(
-          and(eq(blocks.blockerId, userId), eq(blocks.blockedId, recipientId)),
-          and(eq(blocks.blockerId, recipientId), eq(blocks.blockedId, userId))
-        )
-      )
-      .limit(1)
-  );
-  if (blocked[0]) {
-    return res.status(403).json({ error: 'Cannot send request to this user' });
-  }
-
-  const existing = await runQuery('network.checkExisting', () =>
-    db
-      .select()
-      .from(connections)
-      .where(
-        or(
-          and(eq(connections.requesterId, userId), eq(connections.recipientId, recipientId)),
-          and(eq(connections.requesterId, recipientId), eq(connections.recipientId, userId))
-        )
-      )
-      .limit(1)
-  );
-
-  if (existing[0]) {
-    if (existing[0].status === 'rejected') {
-      const updated = await runQuery('network.reRequest', () =>
-        db
-          .update(connections)
-          .set({
-            requesterId: userId,
-            recipientId,
-            status: 'pending',
-            updatedAt: new Date(),
-          })
-          .where(eq(connections.id, existing[0].id))
-          .returning()
-      );
-      return res.json({ connection: updated[0] });
+  try {
+    const parsed = z.object({ recipientId: z.number().int().positive() }).safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid recipientId' });
     }
-    return res.status(409).json({ error: `Connection already ${existing[0].status}` });
+    const userId = req.dbUser!.id;
+    const recipientId = parsed.data.recipientId;
+    if (recipientId === userId) {
+      return res.status(400).json({ error: 'Cannot connect with yourself' });
+    }
+
+    await enforceDailyConnectionInviteLimit(userId);
+
+    const blocked = await runQuery('network.checkBlock', () =>
+      db
+        .select()
+        .from(blocks)
+        .where(
+          or(
+            and(eq(blocks.blockerId, userId), eq(blocks.blockedId, recipientId)),
+            and(eq(blocks.blockerId, recipientId), eq(blocks.blockedId, userId))
+          )
+        )
+        .limit(1)
+    );
+    if (blocked[0]) {
+      return res.status(403).json({ error: 'Cannot send request to this user' });
+    }
+
+    const existing = await runQuery('network.checkExisting', () =>
+      db
+        .select()
+        .from(connections)
+        .where(
+          or(
+            and(eq(connections.requesterId, userId), eq(connections.recipientId, recipientId)),
+            and(eq(connections.requesterId, recipientId), eq(connections.recipientId, userId))
+          )
+        )
+        .limit(1)
+    );
+
+    if (existing[0]) {
+      if (existing[0].status === 'rejected') {
+        const updated = await runQuery('network.reRequest', () =>
+          db
+            .update(connections)
+            .set({
+              requesterId: userId,
+              recipientId,
+              status: 'pending',
+              updatedAt: new Date(),
+            })
+            .where(eq(connections.id, existing[0].id))
+            .returning()
+        );
+        return res.json({ connection: updated[0] });
+      }
+      return res.status(409).json({ error: `Connection already ${existing[0].status}` });
+    }
+
+    const inserted = await runQuery('network.insertConn', () =>
+      db
+        .insert(connections)
+        .values({ requesterId: userId, recipientId, status: 'pending' })
+        .returning()
+    );
+
+    await createNotification({
+      userId: recipientId,
+      actorId: userId,
+      type: 'connection_request',
+      title: `${req.dbUser!.fullName} sent you a connection invitation`,
+      linkTab: 'network',
+      entityId: inserted[0].id,
+    });
+
+    res.status(201).json({ connection: inserted[0] });
+  } catch (err: unknown) {
+    const status = (err as { status?: number })?.status || 500;
+    const msg = err instanceof Error ? err.message : 'Unable to send connection request';
+    res.status(status).json({ error: msg });
   }
-
-  const inserted = await runQuery('network.insertConn', () =>
-    db
-      .insert(connections)
-      .values({ requesterId: userId, recipientId, status: 'pending' })
-      .returning()
-  );
-
-  await createNotification({
-    userId: recipientId,
-    actorId: userId,
-    type: 'connection_request',
-    title: `${req.dbUser!.fullName} sent you a connection invitation`,
-    linkTab: 'network',
-    entityId: inserted[0].id,
-  });
-
-  res.status(201).json({ connection: inserted[0] });
 });
 
 router.post('/requests/:id/respond', requireAuth, async (req: AuthRequest, res) => {

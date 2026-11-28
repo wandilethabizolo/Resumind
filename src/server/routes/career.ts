@@ -4,12 +4,15 @@ import path from 'path';
 import { NextFunction, Response, Router } from 'express';
 import multer from 'multer';
 import mammoth from 'mammoth';
-import { and, desc, eq } from 'drizzle-orm';
+import { asc, and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db, runQuery } from '../../db/index.ts';
 import {
   aiDocuments,
   aiInterviewSessions,
+  CoachActionStep,
+  coachMessages,
+  coachThreads,
   cvAnalyses,
   cvDocuments,
   jobApplications,
@@ -21,15 +24,23 @@ import {
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import { getClientIp, recordAuditEvent } from '../services/audit.ts';
 import {
+  hydrateStoredFileToDisk,
+  persistStoredFile,
+  removeStoredFile,
+} from '../services/fileStore.ts';
+import {
   analyzeCvJobMatchWithGemini,
   coachJobSeekerWithGemini,
   enforceAiFairUse,
   evaluateInterviewAnswerWithGemini,
+  evaluateInterviewFollowUpWithGemini,
   extractTextFromPdfWithGemini,
   generateCoverLetterWithGemini,
   generateInterviewQuestionsWithGemini,
   getAiFairUseStats,
+  withAiConcurrencyLock,
 } from '../services/gemini.ts';
+import { enforceCvVaultQuota } from '../services/limits.ts';
 
 const router = Router();
 
@@ -150,6 +161,8 @@ router.post('/cvs/upload', requireAuth, handleCvUploadMiddleware, async (req: Au
   const mime = (file.mimetype || '').toLowerCase();
 
   try {
+    await enforceCvVaultQuota(userId, file.size);
+
     const buffer = await fs.promises.readFile(file.path);
     let extractedText = '';
 
@@ -184,6 +197,13 @@ router.post('/cvs/upload', requireAuth, handleCvUploadMiddleware, async (req: Au
 
     const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
     const defaultTitle = path.basename(file.originalname || 'Resume', ext).slice(0, 120) || 'My CV';
+
+    await persistStoredFile({
+      storageKey: file.filename,
+      scope: 'cv',
+      mimeType: file.mimetype || 'application/octet-stream',
+      buffer,
+    });
 
     const [created] = await runQuery('career.insertCv', () =>
       db
@@ -300,14 +320,18 @@ router.get('/cvs/:id/download', requireAuth, async (req: AuthRequest, res) => {
   }
 
   if (cv.storageKey) {
-    const filePath = path.resolve(CV_UPLOAD_DIR, path.basename(cv.storageKey));
-    if (filePath.startsWith(CV_UPLOAD_DIR + path.sep) && fs.existsSync(filePath)) {
-      res.setHeader('Content-Type', cv.mimeType || 'application/octet-stream');
+    const hydrated = await hydrateStoredFileToDisk({
+      storageKey: cv.storageKey,
+      scope: 'cv',
+      diskDir: CV_UPLOAD_DIR,
+    });
+    if (hydrated && fs.existsSync(hydrated.filePath)) {
+      res.setHeader('Content-Type', cv.mimeType || hydrated.mimeType || 'application/octet-stream');
       res.setHeader(
         'Content-Disposition',
         `attachment; filename="${cv.fileName.replace(/["\\]/g, '_')}"`
       );
-      return fs.createReadStream(filePath).pipe(res);
+      return fs.createReadStream(hydrated.filePath).pipe(res);
     }
   }
 
@@ -341,7 +365,7 @@ router.delete('/cvs/:id', requireAuth, async (req: AuthRequest, res) => {
   await runQuery('career.deleteCv', () =>
     db.delete(cvDocuments).where(and(eq(cvDocuments.id, cvId), eq(cvDocuments.userId, userId)))
   );
-  safeRemoveCvFile(existing.storageKey);
+  await removeStoredFile({ storageKey: existing.storageKey, diskDir: CV_UPLOAD_DIR });
 
   res.json({ deleted: true });
 });
@@ -353,7 +377,7 @@ router.delete('/cvs/:id', requireAuth, async (req: AuthRequest, res) => {
 router.get('/coach/overview', requireAuth, async (req: AuthRequest, res) => {
   try {
     const userId = req.dbUser!.id;
-    const [fairUse, cvs, analyses, documents, interviews] = await Promise.all([
+    const [fairUse, cvs, analyses, documents, interviews, threads] = await Promise.all([
       getAiFairUseStats(userId),
       runQuery('career.overviewCvs', () =>
         db
@@ -386,7 +410,26 @@ router.get('/coach/overview', requireAuth, async (req: AuthRequest, res) => {
           .orderBy(desc(aiInterviewSessions.updatedAt))
           .limit(15)
       ),
+      runQuery('career.overviewCoachThreads', () =>
+        db
+          .select()
+          .from(coachThreads)
+          .where(eq(coachThreads.userId, userId))
+          .orderBy(desc(coachThreads.updatedAt))
+          .limit(15)
+      ),
     ]);
+
+    let activeThreadMessages: Array<typeof coachMessages.$inferSelect> = [];
+    if (threads.length > 0) {
+      activeThreadMessages = await runQuery('career.overviewThreadMessages', () =>
+        db
+          .select()
+          .from(coachMessages)
+          .where(and(eq(coachMessages.threadId, threads[0].id), eq(coachMessages.userId, userId)))
+          .orderBy(asc(coachMessages.createdAt))
+      );
+    }
 
     res.json({
       fairUse,
@@ -394,6 +437,8 @@ router.get('/coach/overview', requireAuth, async (req: AuthRequest, res) => {
       analyses,
       documents,
       interviews,
+      coachThreads: threads,
+      activeThreadMessages,
     });
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
@@ -465,38 +510,42 @@ router.post('/match-job', requireAuth, async (req: AuthRequest, res) => {
   }
 
   try {
-    const fairUse = await enforceAiFairUse(userId, 'cv_job_match');
-    const result = await analyzeCvJobMatchWithGemini({
-      targetJobTitle,
-      jobDescription,
-      jobRequirements,
-      cvText: cv?.extractedText || '',
-      candidateHeadline: profile?.headline,
-      candidateSkills: profile?.skills || [],
-      candidateAbout: profile?.about,
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'cv_job_match');
+      const analysis = await analyzeCvJobMatchWithGemini({
+        targetJobTitle,
+        jobDescription,
+        jobRequirements,
+        cvText: cv?.extractedText || '',
+        candidateHeadline: profile?.headline,
+        candidateSkills: profile?.skills || [],
+        candidateAbout: profile?.about,
+      });
+
+      const [saved] = await runQuery('career.saveAnalysis', () =>
+        db
+          .insert(cvAnalyses)
+          .values({
+            userId,
+            cvDocumentId: cv?.id ?? null,
+            jobId: resolvedJobId,
+            matchScore: analysis.matchScore,
+            targetJobTitle,
+            jobDescription: jobDescription.slice(0, 6000),
+            summary: analysis.summary,
+            strengths: analysis.strengths,
+            weaknesses: analysis.weaknesses,
+            recommendations: analysis.recommendations,
+            tailoredBullets: analysis.tailoredBullets,
+            matchNotes: analysis.matchNotes,
+          })
+          .returning()
+      );
+
+      return { analysis: saved, fairUse };
     });
 
-    const [saved] = await runQuery('career.saveAnalysis', () =>
-      db
-        .insert(cvAnalyses)
-        .values({
-          userId,
-          cvDocumentId: cv?.id ?? null,
-          jobId: resolvedJobId,
-          matchScore: result.matchScore,
-          targetJobTitle,
-          jobDescription: jobDescription.slice(0, 6000),
-          summary: result.summary,
-          strengths: result.strengths,
-          weaknesses: result.weaknesses,
-          recommendations: result.recommendations,
-          tailoredBullets: result.tailoredBullets,
-          matchNotes: result.matchNotes,
-        })
-        .returning()
-    );
-
-    res.json({ analysis: saved, fairUse });
+    res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
@@ -539,36 +588,40 @@ router.post('/cover-letter', requireAuth, async (req: AuthRequest, res) => {
   ]);
 
   try {
-    const fairUse = await enforceAiFairUse(userId, 'cover_letter_draft');
-    const result = await generateCoverLetterWithGemini({
-      candidateName: req.dbUser!.fullName,
-      candidateHeadline: profile?.headline,
-      candidateSkills: profile?.skills || [],
-      cvText: cv?.extractedText || '',
-      jobTitle: jobRow.job.title,
-      organizationName: jobRow.orgName,
-      jobDescription: jobRow.job.description,
-      jobRequirements: jobRow.job.requirements,
+    const payload = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'cover_letter_draft');
+      const generated = await generateCoverLetterWithGemini({
+        candidateName: req.dbUser!.fullName,
+        candidateHeadline: profile?.headline,
+        candidateSkills: profile?.skills || [],
+        cvText: cv?.extractedText || '',
+        jobTitle: jobRow.job.title,
+        organizationName: jobRow.orgName,
+        jobDescription: jobRow.job.description,
+        jobRequirements: jobRow.job.requirements,
+      });
+
+      const [savedDoc] = await runQuery('career.saveCoverDoc', () =>
+        db
+          .insert(aiDocuments)
+          .values({
+            userId,
+            docType: 'cover_letter',
+            title: `Cover Note: ${jobRow.job.title} (${jobRow.orgName})`,
+            targetRole: jobRow.job.title,
+            content: generated.coverNote,
+          })
+          .returning()
+      );
+
+      return {
+        coverNote: generated.coverNote,
+        document: savedDoc,
+        fairUse,
+      };
     });
 
-    const [savedDoc] = await runQuery('career.saveCoverDoc', () =>
-      db
-        .insert(aiDocuments)
-        .values({
-          userId,
-          docType: 'cover_letter',
-          title: `Cover Note: ${jobRow.job.title} (${jobRow.orgName})`,
-          targetRole: jobRow.job.title,
-          content: result.coverNote,
-        })
-        .returning()
-    );
-
-    res.json({
-      coverNote: result.coverNote,
-      document: savedDoc,
-      fairUse,
-    });
+    res.json(payload);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
@@ -577,8 +630,103 @@ router.post('/cover-letter', requireAuth, async (req: AuthRequest, res) => {
   }
 });
 
+router.get('/coach/threads/:id/messages', requireAuth, async (req: AuthRequest, res) => {
+  const threadId = Number(req.params.id);
+  const userId = req.dbUser!.id;
+  if (!Number.isInteger(threadId) || threadId <= 0) {
+    return res.status(400).json({ error: 'Invalid thread ID' });
+  }
+
+  const [thread] = await runQuery('career.findCoachThread', () =>
+    db
+      .select()
+      .from(coachThreads)
+      .where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
+      .limit(1)
+  );
+  if (!thread) {
+    return res.status(404).json({ error: 'Coaching thread not found' });
+  }
+
+  const msgs = await runQuery('career.listCoachMessages', () =>
+    db
+      .select()
+      .from(coachMessages)
+      .where(and(eq(coachMessages.threadId, threadId), eq(coachMessages.userId, userId)))
+      .orderBy(asc(coachMessages.createdAt))
+  );
+
+  res.json({ thread, messages: msgs });
+});
+
+router.delete('/coach/threads/:id', requireAuth, async (req: AuthRequest, res) => {
+  const threadId = Number(req.params.id);
+  const userId = req.dbUser!.id;
+  if (!Number.isInteger(threadId) || threadId <= 0) {
+    return res.status(400).json({ error: 'Invalid thread ID' });
+  }
+
+  const [existing] = await runQuery('career.findCoachThreadDel', () =>
+    db
+      .select()
+      .from(coachThreads)
+      .where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
+      .limit(1)
+  );
+  if (!existing) {
+    return res.status(404).json({ error: 'Coaching thread not found' });
+  }
+
+  await runQuery('career.deleteCoachThread', () =>
+    db.delete(coachThreads).where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
+  );
+
+  res.json({ deleted: true });
+});
+
+router.patch(
+  '/coach/messages/:messageId/steps/:stepId',
+  requireAuth,
+  async (req: AuthRequest, res) => {
+    const messageId = Number(req.params.messageId);
+    const stepId = String(req.params.stepId || '').trim();
+    const userId = req.dbUser!.id;
+    const done = Boolean(req.body?.done);
+
+    if (!Number.isInteger(messageId) || messageId <= 0 || !stepId) {
+      return res.status(400).json({ error: 'Invalid message or action step ID' });
+    }
+
+    const [msg] = await runQuery('career.findCoachMsgStep', () =>
+      db
+        .select()
+        .from(coachMessages)
+        .where(and(eq(coachMessages.id, messageId), eq(coachMessages.userId, userId)))
+        .limit(1)
+    );
+    if (!msg) {
+      return res.status(404).json({ error: 'Coaching message not found' });
+    }
+
+    const updatedSteps: CoachActionStep[] = (msg.actionSteps || []).map((step) =>
+      step.id === stepId ? { ...step, done } : step
+    );
+
+    const [updated] = await runQuery('career.updateCoachStep', () =>
+      db
+        .update(coachMessages)
+        .set({ actionSteps: updatedSteps })
+        .where(eq(coachMessages.id, messageId))
+        .returning()
+    );
+
+    res.json({ message: updated });
+  }
+);
+
 router.post('/coach/chat', requireAuth, async (req: AuthRequest, res) => {
   const schema = z.object({
+    threadId: z.number().int().positive().optional().nullable(),
     message: z.string().min(2).max(3000),
     focusArea: z.string().max(120).optional(),
     jobId: z.number().int().positive().optional().nullable(),
@@ -599,10 +747,26 @@ router.post('/coach/chat', requireAuth, async (req: AuthRequest, res) => {
   }
 
   const userId = req.dbUser!.id;
-  const [cv, [profile]] = await Promise.all([
+  const [cv, [profile], recentMatches, recentInterviews] = await Promise.all([
     resolveUserCvText(userId, parsed.data.cvDocumentId),
     runQuery('career.coachProfile', () =>
       db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1)
+    ),
+    runQuery('career.coachRecentMatches', () =>
+      db
+        .select()
+        .from(cvAnalyses)
+        .where(eq(cvAnalyses.userId, userId))
+        .orderBy(desc(cvAnalyses.createdAt))
+        .limit(3)
+    ),
+    runQuery('career.coachRecentInterviews', () =>
+      db
+        .select()
+        .from(aiInterviewSessions)
+        .where(eq(aiInterviewSessions.userId, userId))
+        .orderBy(desc(aiInterviewSessions.updatedAt))
+        .limit(3)
     ),
   ]);
 
@@ -631,24 +795,165 @@ router.post('/coach/chat', requireAuth, async (req: AuthRequest, res) => {
     }
   }
 
+  let activeThread: typeof coachThreads.$inferSelect | null = null;
+  let storedHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
+  const completedSteps: string[] = [];
+  const pendingSteps: string[] = [];
+
+  if (parsed.data.threadId) {
+    const [foundThread] = await runQuery('career.coachFindThread', () =>
+      db
+        .select()
+        .from(coachThreads)
+        .where(and(eq(coachThreads.id, parsed.data.threadId!), eq(coachThreads.userId, userId)))
+        .limit(1)
+    );
+    if (foundThread) {
+      activeThread = foundThread;
+      const existingMsgs = await runQuery('career.coachLoadMsgs', () =>
+        db
+          .select()
+          .from(coachMessages)
+          .where(eq(coachMessages.threadId, foundThread.id))
+          .orderBy(asc(coachMessages.createdAt))
+      );
+      storedHistory = existingMsgs.slice(-10).map((m) => ({
+        role: m.role === 'user' ? 'user' : 'assistant',
+        text: m.text,
+      }));
+      for (const m of existingMsgs) {
+        for (const step of m.actionSteps || []) {
+          if (step.done) completedSteps.push(step.text);
+          else pendingSteps.push(step.text);
+        }
+      }
+    }
+  }
+
+  const experiencesSummary = (profile?.experiences || [])
+    .slice(0, 5)
+    .map((e) => `${e.title} at ${e.company} (${e.startDate} - ${e.current ? 'Present' : e.endDate})`)
+    .join('; ');
+  const educationSummary = (profile?.education || [])
+    .slice(0, 3)
+    .map((ed) => `${ed.degree} ${ed.field ? `in ${ed.field} ` : ''}at ${ed.institution}`)
+    .join('; ');
+  const recentMatchSummary = recentMatches
+    .map(
+      (m) =>
+        `${m.targetJobTitle}: ${m.matchScore}% match; gaps: ${(m.weaknesses || []).slice(0, 3).join(', ')}`
+    )
+    .join('\n');
+  const recentInterviewSummary = recentInterviews
+    .map((s) => {
+      const answered = (s.questions || []).filter((q) => typeof q.score === 'number');
+      const avg =
+        answered.length > 0
+          ? (
+              answered.reduce((acc, q) => acc + (q.score || 0), 0) / answered.length
+            ).toFixed(1)
+          : 'N/A';
+      return `${s.targetRole} (${s.experienceLevel}): avg ${avg}/10`;
+    })
+    .join('; ');
+
   try {
-    const fairUse = await enforceAiFairUse(userId, 'ai_job_coach');
-    const coaching = await coachJobSeekerWithGemini({
-      message: parsed.data.message.trim(),
-      history: parsed.data.history || [],
-      focusArea: parsed.data.focusArea,
-      candidateName: req.dbUser!.fullName,
-      candidateHeadline: profile?.headline,
-      candidateLocation: profile ? `${profile.location}, ${profile.country}` : undefined,
-      candidateSkills: profile?.skills || [],
-      cvText: cv?.extractedText,
-      targetJob,
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_job_coach');
+      const coaching = await coachJobSeekerWithGemini({
+        message: parsed.data.message.trim(),
+        history: storedHistory.length > 0 ? storedHistory : parsed.data.history || [],
+        focusArea: parsed.data.focusArea,
+        candidateName: req.dbUser!.fullName,
+        candidateHeadline: profile?.headline,
+        candidateLocation: profile ? `${profile.location}, ${profile.country}` : undefined,
+        candidateSkills: profile?.skills || [],
+        experiencesSummary: experiencesSummary || undefined,
+        educationSummary: educationSummary || undefined,
+        recentMatchSummary: recentMatchSummary || undefined,
+        recentInterviewSummary: recentInterviewSummary || undefined,
+        pendingActionSteps: pendingSteps.slice(-6),
+        completedActionSteps: completedSteps.slice(-6),
+        cvText: cv?.extractedText,
+        targetJob,
+      });
+
+      if (!activeThread) {
+        const [createdThread] = await runQuery('career.createCoachThread', () =>
+          db
+            .insert(coachThreads)
+            .values({
+              userId,
+              title: coaching.threadTitle.slice(0, 120),
+              focusArea: (parsed.data.focusArea || 'CV & Positioning').slice(0, 120),
+              jobId: parsed.data.jobId ?? null,
+              cvDocumentId: cv?.id ?? null,
+            })
+            .returning()
+        );
+        activeThread = createdThread;
+      } else {
+        await runQuery('career.touchCoachThread', () =>
+          db
+            .update(coachThreads)
+            .set({
+              focusArea: parsed.data.focusArea || activeThread!.focusArea,
+              jobId: parsed.data.jobId ?? activeThread!.jobId,
+              cvDocumentId: cv?.id ?? activeThread!.cvDocumentId,
+              updatedAt: new Date(),
+            })
+            .where(eq(coachThreads.id, activeThread!.id))
+        );
+      }
+
+      const [savedUserMsg] = await runQuery('career.insertCoachUserMsg', () =>
+        db
+          .insert(coachMessages)
+          .values({
+            threadId: activeThread!.id,
+            userId,
+            role: 'user',
+            text: parsed.data.message.trim(),
+            actionSteps: [],
+            suggestedPrompts: [],
+          })
+          .returning()
+      );
+
+      const structuredSteps: CoachActionStep[] = (coaching.actionSteps || []).map(
+        (txt: string, idx: number) => ({
+          id: `step-${Date.now()}-${idx}`,
+          text: txt,
+          done: false,
+        })
+      );
+
+      const [savedAssistantMsg] = await runQuery('career.insertCoachAssistantMsg', () =>
+        db
+          .insert(coachMessages)
+          .values({
+            threadId: activeThread!.id,
+            userId,
+            role: 'assistant',
+            text: coaching.reply,
+            actionSteps: structuredSteps,
+            suggestedPrompts: coaching.suggestedPrompts,
+          })
+          .returning()
+      );
+
+      return {
+        thread: activeThread,
+        userMessage: savedUserMsg,
+        assistantMessage: savedAssistantMsg,
+        reply: coaching.reply,
+        actionSteps: structuredSteps,
+        suggestedPrompts: coaching.suggestedPrompts,
+        fairUse,
+      };
     });
 
-    res.json({
-      ...coaching,
-      fairUse,
-    });
+    res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
@@ -697,28 +1002,31 @@ router.post('/interviews', requireAuth, async (req: AuthRequest, res) => {
     .join('\n\n');
 
   try {
-    const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_start');
-    const questions = await generateInterviewQuestionsWithGemini({
-      targetRole: parsed.data.targetRole.trim(),
-      experienceLevel: parsed.data.experienceLevel,
-      background: background || undefined,
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_start');
+      const questions = await generateInterviewQuestionsWithGemini({
+        targetRole: parsed.data.targetRole.trim(),
+        experienceLevel: parsed.data.experienceLevel,
+        background: background || undefined,
+      });
+
+      const [created] = await runQuery('career.createInterviewSession', () =>
+        db
+          .insert(aiInterviewSessions)
+          .values({
+            userId,
+            targetRole: parsed.data.targetRole.trim(),
+            experienceLevel: parsed.data.experienceLevel,
+            questions,
+            overallFeedback: '',
+            status: 'active',
+          })
+          .returning()
+      );
+      return { session: created, fairUse };
     });
 
-    const [created] = await runQuery('career.createInterviewSession', () =>
-      db
-        .insert(aiInterviewSessions)
-        .values({
-          userId,
-          targetRole: parsed.data.targetRole.trim(),
-          experienceLevel: parsed.data.experienceLevel,
-          questions,
-          overallFeedback: '',
-          status: 'active',
-        })
-        .returning()
-    );
-
-    res.status(201).json({ session: created, fairUse });
+    res.status(201).json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
@@ -758,51 +1066,130 @@ router.post('/interviews/:id/answer', requireAuth, async (req: AuthRequest, res)
   const cv = await resolveUserCvText(userId);
 
   try {
-    const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_eval');
-    const feedback = await evaluateInterviewAnswerWithGemini({
-      targetRole: session.targetRole,
-      experienceLevel: session.experienceLevel,
-      category: questionItem.category,
-      question: questionItem.question,
-      answer: parsed.data.answer.trim(),
-      cvText: cv?.extractedText,
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_eval');
+      const feedback = await evaluateInterviewAnswerWithGemini({
+        targetRole: session.targetRole,
+        experienceLevel: session.experienceLevel,
+        category: questionItem.category,
+        question: questionItem.question,
+        answer: parsed.data.answer.trim(),
+        cvText: cv?.extractedText,
+      });
+
+      const updatedQuestions = session.questions.map((q) =>
+        q.id === parsed.data.questionId
+          ? {
+              ...q,
+              answer: parsed.data.answer.trim(),
+              evaluation: feedback.evaluation,
+              improvements: feedback.improvements,
+              score: feedback.score,
+              followUpQuestion: feedback.followUpQuestion,
+            }
+          : q
+      );
+
+      const allAnswered = updatedQuestions.every((q) => Boolean(q.answer && q.evaluation));
+      const overallFeedback = allAnswered
+        ? `Completed all ${updatedQuestions.length} questions for ${session.targetRole}. Review each answer's STAR refinements before your real interview.`
+        : session.overallFeedback;
+
+      const [updated] = await runQuery('career.updateInterviewSession', () =>
+        db
+          .update(aiInterviewSessions)
+          .set({
+            questions: updatedQuestions,
+            status: allAnswered ? 'completed' : 'active',
+            overallFeedback,
+            updatedAt: new Date(),
+          })
+          .where(eq(aiInterviewSessions.id, sessionId))
+          .returning()
+      );
+
+      return { session: updated, feedback, fairUse };
     });
 
-    const updatedQuestions = session.questions.map((q) =>
-      q.id === parsed.data.questionId
-        ? {
-            ...q,
-            answer: parsed.data.answer.trim(),
-            evaluation: feedback.evaluation,
-            improvements: feedback.improvements,
-            score: feedback.score,
-          }
-        : q
-    );
-
-    const allAnswered = updatedQuestions.every((q) => Boolean(q.answer && q.evaluation));
-    const overallFeedback = allAnswered
-      ? `Completed all ${updatedQuestions.length} questions for ${session.targetRole}. Review each answer's STAR refinements before your real interview.`
-      : session.overallFeedback;
-
-    const [updated] = await runQuery('career.updateInterviewSession', () =>
-      db
-        .update(aiInterviewSessions)
-        .set({
-          questions: updatedQuestions,
-          status: allAnswered ? 'completed' : 'active',
-          overallFeedback,
-          updatedAt: new Date(),
-        })
-        .where(eq(aiInterviewSessions.id, sessionId))
-        .returning()
-    );
-
-    res.json({ session: updated, feedback, fairUse });
+    res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
       error: errObj.message || 'Unable to evaluate interview response right now.',
+    });
+  }
+});
+
+router.post('/interviews/:id/followup', requireAuth, async (req: AuthRequest, res) => {
+  const sessionId = Number(req.params.id);
+  const schema = z.object({
+    questionId: z.string().min(1).max(80),
+    followUpAnswer: z.string().min(5).max(4000),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!Number.isInteger(sessionId) || sessionId <= 0 || !parsed.success) {
+    return res.status(400).json({ error: 'Please provide a follow-up response of at least 5 characters.' });
+  }
+
+  const userId = req.dbUser!.id;
+  const [session] = await runQuery('career.findInterviewSessionFollowUp', () =>
+    db
+      .select()
+      .from(aiInterviewSessions)
+      .where(and(eq(aiInterviewSessions.id, sessionId), eq(aiInterviewSessions.userId, userId)))
+      .limit(1)
+  );
+  if (!session) {
+    return res.status(404).json({ error: 'Practice interview session not found' });
+  }
+
+  const questionItem = session.questions.find((q) => q.id === parsed.data.questionId);
+  if (!questionItem || !questionItem.followUpQuestion) {
+    return res.status(404).json({ error: 'Follow-up prompt not found for this question' });
+  }
+
+  try {
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_followup');
+      const feedback = await evaluateInterviewFollowUpWithGemini({
+        targetRole: session.targetRole,
+        experienceLevel: session.experienceLevel,
+        originalQuestion: questionItem.question,
+        originalAnswer: questionItem.answer || '',
+        followUpQuestion: questionItem.followUpQuestion!,
+        followUpAnswer: parsed.data.followUpAnswer.trim(),
+      });
+
+      const updatedQuestions = session.questions.map((q) =>
+        q.id === parsed.data.questionId
+          ? {
+              ...q,
+              score: feedback.updatedScore,
+              followUpAnswer: parsed.data.followUpAnswer.trim(),
+              followUpFeedback: feedback.followUpFeedback,
+            }
+          : q
+      );
+
+      const [updated] = await runQuery('career.updateInterviewFollowUp', () =>
+        db
+          .update(aiInterviewSessions)
+          .set({
+            questions: updatedQuestions,
+            updatedAt: new Date(),
+          })
+          .where(eq(aiInterviewSessions.id, sessionId))
+          .returning()
+      );
+
+      return { session: updated, feedback, fairUse };
+    });
+
+    res.json(result);
+  } catch (error: unknown) {
+    const errObj = error as Error & { status?: number };
+    res.status(errObj.status || 500).json({
+      error: errObj.message || 'Unable to evaluate follow-up answer right now.',
     });
   }
 });

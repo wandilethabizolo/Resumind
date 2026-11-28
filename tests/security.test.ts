@@ -72,7 +72,13 @@ test('API unauthorized access, payment removal, and public endpoints (live serve
     ['POST', '/api/career/match-job'],
     ['POST', '/api/career/cover-letter'],
     ['POST', '/api/career/coach/chat'],
+    ['GET', '/api/career/coach/threads/1/messages'],
+    ['DELETE', '/api/career/coach/threads/1'],
+    ['PATCH', '/api/career/coach/messages/1/steps/step-1'],
     ['POST', '/api/career/interviews'],
+    ['POST', '/api/career/interviews/1/followup'],
+    ['GET', '/api/jobs/interviews/1/ics'],
+    ['GET', '/api/organizations/1/interviews/1/ics'],
   ] as const;
 
   for (const [method, path] of protectedRoutes) {

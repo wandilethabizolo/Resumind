@@ -221,6 +221,44 @@ export interface InterviewQuestionItem {
   evaluation?: string;
   improvements?: string[];
   score?: number;
+  followUpQuestion?: string;
+  followUpAnswer?: string;
+  followUpFeedback?: string;
+}
+
+export interface CoachActionStep {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export interface CoachThreadSummary {
+  id: number;
+  title: string;
+  focusArea: string;
+  jobId: number | null;
+  cvDocumentId: number | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CoachMessageItem {
+  id: number | string;
+  threadId?: number;
+  role: 'user' | 'assistant';
+  text: string;
+  actionSteps: CoachActionStep[];
+  suggestedPrompts: string[];
+  createdAt?: string;
+}
+
+export interface FairUseQuota {
+  used: number;
+  limit: number;
+  remaining: number;
+  dailyUsed?: number;
+  dailyLimit?: number;
+  dailyRemaining?: number;
 }
 
 export interface AiInterviewSessionSummary {

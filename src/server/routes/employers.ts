@@ -30,6 +30,10 @@ import {
   generateInterviewQuestionsWithGemini,
 } from '../services/gemini.ts';
 import { createNotification } from '../services/notifications.ts';
+import {
+  buildInterviewIcs,
+  dispatchOutboundEmailNotification,
+} from '../services/notificationsDispatch.ts';
 
 const router = Router();
 
@@ -713,6 +717,22 @@ router.patch(
         linkTab: 'jobs',
         entityId: appRows[0].job.id,
       });
+      const [candidate] = await runQuery('orgs.stageCandidateEmail', () =>
+        db
+          .select({ email: users.email, fullName: users.fullName })
+          .from(users)
+          .where(eq(users.id, appRows[0].application.applicantId))
+          .limit(1)
+      );
+      if (candidate?.email) {
+        void dispatchOutboundEmailNotification({
+          toEmail: candidate.email,
+          toName: candidate.fullName,
+          subject: `Application update for ${appRows[0].job.title}`,
+          text: `Your application for "${appRows[0].job.title}" moved to the "${parsed.data.stage}" stage.`,
+          eventType: 'application_stage_updated',
+        });
+      }
     }
 
     await recordAuditEvent({
@@ -1186,6 +1206,23 @@ router.post(
       entityId: appRows[0].job.id,
     });
 
+    const [candidate] = await runQuery('orgs.interviewCandidateEmail', () =>
+      db
+        .select({ email: users.email, fullName: users.fullName })
+        .from(users)
+        .where(eq(users.id, appRows[0].application.applicantId))
+        .limit(1)
+    );
+    if (candidate?.email) {
+      void dispatchOutboundEmailNotification({
+        toEmail: candidate.email,
+        toName: candidate.fullName,
+        subject: `Interview scheduled: ${appRows[0].job.title}`,
+        text: `Your ${parsed.data.interviewType.replace('_', ' ')} interview for "${appRows[0].job.title}" is scheduled for ${scheduledDate.toISOString()}. Location/Link: ${parsed.data.locationOrLink || 'Provided in workspace'}.`,
+        eventType: 'interview_scheduled',
+      });
+    }
+
     await recordAuditEvent({
       actorId: req.dbUser!.id,
       action: 'interview.scheduled',
@@ -1196,6 +1233,54 @@ router.post(
     });
 
     res.status(201).json({ interview: created });
+  }
+);
+
+router.get(
+  '/:id/interviews/:interviewId/ics',
+  requireAuth,
+  requireOrgRole(ALL_ORG_ROLES),
+  async (req: AuthRequest, res) => {
+    const orgId = Number(req.params.id);
+    const interviewId = Number(req.params.interviewId);
+    if (!Number.isInteger(interviewId) || interviewId <= 0) {
+      return res.status(400).json({ error: 'Invalid interview ID' });
+    }
+
+    const [row] = await runQuery('orgs.interviewIcs', () =>
+      db
+        .select({
+          interview: interviews,
+          jobTitle: jobs.title,
+          orgName: organizations.name,
+          candidateName: users.fullName,
+        })
+        .from(interviews)
+        .innerJoin(organizations, eq(interviews.organizationId, organizations.id))
+        .innerJoin(jobApplications, eq(interviews.applicationId, jobApplications.id))
+        .innerJoin(jobs, eq(jobApplications.jobId, jobs.id))
+        .innerJoin(users, eq(jobApplications.applicantId, users.id))
+        .where(and(eq(interviews.id, interviewId), eq(interviews.organizationId, orgId)))
+        .limit(1)
+    );
+    if (!row) {
+      return res.status(404).json({ error: 'Interview not found' });
+    }
+
+    const ics = buildInterviewIcs({
+      interviewId: row.interview.id,
+      jobTitle: row.jobTitle,
+      organizationName: row.orgName,
+      candidateName: row.candidateName,
+      interviewType: row.interview.interviewType,
+      scheduledAt: new Date(row.interview.scheduledAt),
+      locationOrLink: row.interview.locationOrLink,
+      notes: row.interview.notes,
+    });
+
+    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="resumind-interview-${interviewId}.ics"`);
+    res.send(ics);
   }
 );
 
@@ -1272,6 +1357,22 @@ router.patch(
         linkTab: 'jobs',
         entityId: existingRows[0].jobId,
       });
+      const [candidate] = await runQuery('orgs.interviewUpdateCandidateEmail', () =>
+        db
+          .select({ email: users.email, fullName: users.fullName })
+          .from(users)
+          .where(eq(users.id, existingRows[0].applicantId))
+          .limit(1)
+      );
+      if (candidate?.email) {
+        void dispatchOutboundEmailNotification({
+          toEmail: candidate.email,
+          toName: candidate.fullName,
+          subject: `Interview update: ${existingRows[0].jobTitle}`,
+          text: actionLabel,
+          eventType: parsed.data.status === 'cancelled' ? 'interview_cancelled' : 'interview_rescheduled',
+        });
+      }
     }
 
     res.json({ interview: updated[0] });

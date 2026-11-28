@@ -1,11 +1,15 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import {
   browserPopupRedirectResolver,
+  createUserWithEmailAndPassword,
   getRedirectResult,
   onAuthStateChanged,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signInWithRedirect,
   signOut,
+  updateProfile,
   User as FirebaseUser,
 } from 'firebase/auth';
 import { io, Socket } from 'socket.io-client';
@@ -25,6 +29,9 @@ interface AuthContextValue {
   socket: Socket | null;
   signInWithGoogle: () => Promise<void>;
   signInWithGoogleRedirect: () => Promise<void>;
+  signInWithEmail: (email: string, password: string) => Promise<void>;
+  signUpWithEmail: (fullName: string, email: string, password: string) => Promise<void>;
+  sendPasswordReset: (email: string) => Promise<void>;
   retryAuth: () => Promise<void>;
   clearAuthError: () => void;
   logout: () => Promise<void>;
@@ -52,10 +59,28 @@ function formatAuthError(err: unknown): string {
     return 'Browser storage or embedded popups are restricted in this view. Open ResuMind in a new tab to sign in.';
   }
   if (code === 'auth/user-disabled') {
-    return 'This Google account has been disabled in Firebase Authentication.';
+    return 'This account has been disabled in Firebase Authentication.';
+  }
+  if (code === 'auth/invalid-credential' || code === 'auth/wrong-password' || code === 'auth/user-not-found') {
+    return 'Incorrect email address or password. Please check your credentials and try again.';
+  }
+  if (code === 'auth/email-already-in-use') {
+    return 'An account with this email already exists. Try signing in instead or resetting your password.';
+  }
+  if (code === 'auth/weak-password') {
+    return 'Password must be at least 6 characters long.';
+  }
+  if (code === 'auth/invalid-email') {
+    return 'Enter a valid email address.';
+  }
+  if (code === 'auth/too-many-requests') {
+    return 'Too many sign-in attempts. Please wait a few minutes and try again.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Email & password sign-in is not yet enabled in Firebase Console. Use Google Sign-In or enable Email/Password provider.';
   }
   if (code === 'auth/internal-error') {
-    return 'Google sign-in encountered a temporary browser/network restriction. Try opening ResuMind in a new tab or using redirect sign-in.';
+    return 'Sign-in encountered a temporary browser/network restriction. Try opening ResuMind in a new tab or using redirect sign-in.';
   }
   if (code === 'auth/network-request-failed') {
     return 'Network error while connecting to authentication services. Please check your connection and try again.';
@@ -366,6 +391,44 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
   };
 
+  const signInWithEmail = async (email: string, password: string) => {
+    setAuthError(null);
+    try {
+      const cred = await signInWithEmailAndPassword(auth, email.trim(), password);
+      await syncBackendSession(cred.user, true);
+    } catch (err) {
+      const msg = formatAuthError(err);
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+  };
+
+  const signUpWithEmail = async (fullName: string, email: string, password: string) => {
+    setAuthError(null);
+    try {
+      const cred = await createUserWithEmailAndPassword(auth, email.trim(), password);
+      if (fullName.trim()) {
+        await updateProfile(cred.user, { displayName: fullName.trim().slice(0, 120) });
+      }
+      await syncBackendSession(cred.user, true);
+    } catch (err) {
+      const msg = formatAuthError(err);
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+  };
+
+  const sendPasswordReset = async (email: string) => {
+    setAuthError(null);
+    try {
+      await sendPasswordResetEmail(auth, email.trim());
+    } catch (err) {
+      const msg = formatAuthError(err);
+      setAuthError(msg);
+      throw new Error(msg);
+    }
+  };
+
   const retryAuth = useCallback(async () => {
     setAuthError(null);
     if (!auth.currentUser) {
@@ -423,6 +486,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         socket,
         signInWithGoogle,
         signInWithGoogleRedirect,
+        signInWithEmail,
+        signUpWithEmail,
+        sendPasswordReset,
         retryAuth,
         clearAuthError: () => setAuthError(null),
         logout,

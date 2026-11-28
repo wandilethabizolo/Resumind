@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Bookmark,
+  Calendar,
   CheckCircle2,
   Compass,
   Flag,
@@ -11,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { uploadCvDocument } from '../lib/cvFiles';
+import { downloadCalendarInvite, uploadCvDocument } from '../lib/cvFiles';
 import { CvDocumentSummary, CvMatchAnalysis, JobListing } from '../types';
 import { ReportModal } from './ReportModal';
 
@@ -22,6 +23,16 @@ interface ApplicationHistoryItem {
   createdAt: string;
 }
 
+interface CandidateInterviewItem {
+  id: number;
+  applicationId: number;
+  interviewType: string;
+  scheduledAt: string;
+  locationOrLink: string;
+  notes: string;
+  status: string;
+}
+
 interface MyApplication {
   id: number;
   jobId: number;
@@ -30,6 +41,7 @@ interface MyApplication {
   createdAt: string;
   updatedAt: string;
   history?: ApplicationHistoryItem[];
+  interviews?: CandidateInterviewItem[];
   job: {
     id: number;
     title: string;
@@ -305,6 +317,55 @@ export const JobsView: React.FC<JobsViewProps> = ({
                       </button>
                     )}
                   </div>
+
+                  {app.interviews && app.interviews.length > 0 && (
+                    <div className="space-y-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                      <p className="text-[11px] font-semibold uppercase tracking-wide text-[#0F5C4D] dark:text-emerald-400">
+                        Scheduled Interviews
+                      </p>
+                      <div className="space-y-1.5">
+                        {app.interviews.map((iv) => (
+                          <div
+                            key={iv.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs dark:border-slate-800 dark:bg-slate-950"
+                          >
+                            <div>
+                              <p className="font-medium text-slate-900 dark:text-white">
+                                {new Date(iv.scheduledAt).toLocaleString()} ·{' '}
+                                <span className="capitalize">
+                                  {iv.interviewType.replace('_', ' ')}
+                                </span>{' '}
+                                ({iv.status})
+                              </p>
+                              {iv.locationOrLink && (
+                                <p className="text-[11px] text-slate-500">{iv.locationOrLink}</p>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                downloadCalendarInvite({
+                                  url: `/api/jobs/interviews/${iv.id}/ics`,
+                                  fallbackFileName: `resumind-interview-${iv.id}.ics`,
+                                  getAuthHeaders,
+                                }).catch((err: unknown) =>
+                                  setMessage(
+                                    err instanceof Error
+                                      ? err.message
+                                      : 'Unable to download calendar invite'
+                                  )
+                                )
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-[#0F5C4D] px-2.5 py-1 text-[11px] font-medium text-[#0F5C4D] hover:bg-emerald-50 dark:border-emerald-400 dark:text-emerald-400 dark:hover:bg-slate-800"
+                            >
+                              <Calendar className="h-3 w-3" />
+                              Add to Calendar (.ics)
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
 
                   {app.history && app.history.length > 0 && (
                     <div className="border-t border-slate-100 pt-2.5 dark:border-slate-800">

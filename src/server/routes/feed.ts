@@ -24,6 +24,12 @@ import {
   getUserOrgMembership,
   requireAuth,
 } from '../middleware/auth.ts';
+import {
+  hydrateStoredFileToDisk,
+  persistStoredFile,
+  removeStoredFile,
+  resolveSafeDiskPath,
+} from '../services/fileStore.ts';
 import { createNotification } from '../services/notifications.ts';
 import { emitToAll } from '../socket.ts';
 
@@ -355,7 +361,7 @@ router.get('/', requireAuth, async (req: AuthRequest, res) => {
 });
 
 router.post('/media/video', requireAuth, (req: AuthRequest, res) => {
-  uploadVideo.single('video')(req, res, (err: unknown) => {
+  uploadVideo.single('video')(req, res, async (err: unknown) => {
     if (err) {
       const msg =
         err instanceof multer.MulterError && err.code === 'LIMIT_FILE_SIZE'
@@ -386,6 +392,13 @@ router.post('/media/video', requireAuth, (req: AuthRequest, res) => {
       });
     }
 
+    await persistStoredFile({
+      storageKey: file.filename,
+      scope: 'video',
+      mimeType: file.mimetype || 'video/mp4',
+      filePath: file.path,
+    }).catch(() => {});
+
     return res.status(201).json({
       videoUrl: `/api/feed/media/video/${file.filename}`,
       durationSeconds: Math.min(MAX_VIDEO_DURATION_SECONDS, Math.max(1, Math.round(effectiveDuration))),
@@ -393,97 +406,119 @@ router.post('/media/video', requireAuth, (req: AuthRequest, res) => {
   });
 });
 
-router.get('/media/video/:filename', requireAuth, (req: AuthRequest, res) => {
-  const filename = String(req.params.filename || '');
-  if (!/^[a-f0-9-]+\.(mp4|webm|mov|m4v|ogv|ogg)$/i.test(filename)) {
-    return res.status(400).json({ error: 'Invalid video filename' });
-  }
-  const filePath = path.resolve(VIDEO_UPLOAD_DIR, filename);
-  if (!filePath.startsWith(VIDEO_UPLOAD_DIR + path.sep) || !fs.existsSync(filePath)) {
-    return res.status(404).json({ error: 'Video not found' });
-  }
-
-  const stat = fs.statSync(filePath);
-  const ext = path.extname(filename).toLowerCase();
-  const contentType = VIDEO_EXT_MIME[ext] || 'video/mp4';
-  const range = req.headers.range;
-
-  res.setHeader('Accept-Ranges', 'bytes');
-  res.setHeader('Content-Type', contentType);
-  res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
-
-  if (range) {
-    const match = /^bytes=(\d+)-(\d*)$/.exec(range);
-    if (!match) {
-      return res.status(416).end();
+router.get('/media/video/:filename', requireAuth, async (req: AuthRequest, res) => {
+  try {
+    const filename = String(req.params.filename || '');
+    if (!/^[a-f0-9-]+\.(mp4|webm|mov|m4v|ogv|ogg)$/i.test(filename)) {
+      return res.status(400).json({ error: 'Invalid video filename' });
     }
-    const start = Number(match[1]);
-    const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
-    if (start >= stat.size || start > end) {
-      return res.status(416).end();
+    const filePath = resolveSafeDiskPath(VIDEO_UPLOAD_DIR, filename);
+    if (!filePath) {
+      return res.status(400).json({ error: 'Invalid video path' });
     }
-    res.status(206);
-    res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
-    res.setHeader('Content-Length', end - start + 1);
-    return fs.createReadStream(filePath, { start, end }).pipe(res);
-  }
+    if (!fs.existsSync(filePath)) {
+      await hydrateStoredFileToDisk({
+        storageKey: filename,
+        scope: 'video',
+        diskDir: VIDEO_UPLOAD_DIR,
+      });
+    }
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Video not found' });
+    }
 
-  res.setHeader('Content-Length', stat.size);
-  return fs.createReadStream(filePath).pipe(res);
+    const stat = fs.statSync(filePath);
+    const ext = path.extname(filename).toLowerCase();
+    const contentType = VIDEO_EXT_MIME[ext] || 'video/mp4';
+    const range = req.headers.range;
+
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('Content-Disposition', `inline; filename="${filename}"`);
+
+    if (range) {
+      const match = /^bytes=(\d+)-(\d*)$/.exec(range);
+      if (!match) {
+        return res.status(416).end();
+      }
+      const start = Number(match[1]);
+      const end = match[2] ? Math.min(Number(match[2]), stat.size - 1) : stat.size - 1;
+      if (start >= stat.size || start > end) {
+        return res.status(416).end();
+      }
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${stat.size}`);
+      res.setHeader('Content-Length', end - start + 1);
+      return fs.createReadStream(filePath, { start, end }).pipe(res);
+    }
+
+    res.setHeader('Content-Length', stat.size);
+    return fs.createReadStream(filePath).pipe(res);
+  } catch (err) {
+    console.error('Video stream error:', err);
+    return res.status(500).json({ error: 'Unable to stream video' });
+  }
 });
 
 router.post('/', requireAuth, async (req: AuthRequest, res) => {
-  const schema = z.object({
-    content: z.string().min(1).max(3000),
-    topic: z.string().min(1).max(60).default('General'),
-    postType: z.enum(['update', 'achievement', 'article', 'repost']).default('update'),
-    visibility: z.enum(['public', 'connections']).default('public'),
-    imageUrl: imageFieldSchema,
-    videoUrl: videoFieldSchema,
-    videoDurationSeconds: z.number().int().min(1).max(MAX_VIDEO_DURATION_SECONDS).optional().nullable(),
-    organizationId: z.number().int().positive().optional().nullable(),
-    repostOfId: z.number().int().positive().optional().nullable(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid post payload', details: parsed.error.flatten() });
-  }
-
-  const userId = req.dbUser!.id;
-  if (parsed.data.organizationId) {
-    const member = await getUserOrgMembership(parsed.data.organizationId, userId);
-    if (!member || !['owner', 'admin', 'recruiter'].includes(member.role)) {
-      return res.status(403).json({ error: 'Not authorized to post on behalf of this organization' });
-    }
-  }
-
-  const inserted = await runQuery('feed.createPost', () =>
-    db
-      .insert(posts)
-      .values({
-        authorId: userId,
-        content: parsed.data.content.trim(),
-        topic: parsed.data.topic.trim(),
-        postType: parsed.data.postType,
-        visibility: parsed.data.visibility,
-        imageUrl: parsed.data.imageUrl || null,
-        videoUrl: parsed.data.videoUrl || null,
-        videoDurationSeconds: parsed.data.videoUrl ? parsed.data.videoDurationSeconds ?? null : null,
-        organizationId: parsed.data.organizationId ?? null,
-        repostOfId: parsed.data.repostOfId ?? null,
-      })
-      .returning()
-  );
-
-  if (inserted[0] && inserted[0].visibility === 'public') {
-    emitToAll('post:new', {
-      postId: inserted[0].id,
-      authorId: userId,
-      createdAt: inserted[0].createdAt,
+  try {
+    const schema = z.object({
+      content: z.string().min(1).max(3000),
+      topic: z.string().min(1).max(60).default('General'),
+      postType: z.enum(['update', 'achievement', 'article', 'repost']).default('update'),
+      visibility: z.enum(['public', 'connections']).default('public'),
+      imageUrl: imageFieldSchema,
+      videoUrl: videoFieldSchema,
+      videoDurationSeconds: z.number().int().min(1).max(MAX_VIDEO_DURATION_SECONDS).optional().nullable(),
+      organizationId: z.number().int().positive().optional().nullable(),
+      repostOfId: z.number().int().positive().optional().nullable(),
     });
-  }
+    const parsed = schema.safeParse(req.body);
+    if (!parsed.success) {
+      return res.status(400).json({ error: 'Invalid post payload', details: parsed.error.flatten() });
+    }
 
-  res.status(201).json({ post: inserted[0] });
+    const userId = req.dbUser!.id;
+
+    if (parsed.data.organizationId) {
+      const member = await getUserOrgMembership(parsed.data.organizationId, userId);
+      if (!member || !['owner', 'admin', 'recruiter'].includes(member.role)) {
+        return res.status(403).json({ error: 'Not authorized to post on behalf of this organization' });
+      }
+    }
+
+    const inserted = await runQuery('feed.createPost', () =>
+      db
+        .insert(posts)
+        .values({
+          authorId: userId,
+          content: parsed.data.content.trim(),
+          topic: parsed.data.topic.trim(),
+          postType: parsed.data.postType,
+          visibility: parsed.data.visibility,
+          imageUrl: parsed.data.imageUrl || null,
+          videoUrl: parsed.data.videoUrl || null,
+          videoDurationSeconds: parsed.data.videoUrl ? parsed.data.videoDurationSeconds ?? null : null,
+          organizationId: parsed.data.organizationId ?? null,
+          repostOfId: parsed.data.repostOfId ?? null,
+        })
+        .returning()
+    );
+
+    if (inserted[0] && inserted[0].visibility === 'public') {
+      emitToAll('post:new', {
+        postId: inserted[0].id,
+        authorId: userId,
+        createdAt: inserted[0].createdAt,
+      });
+    }
+
+    res.status(201).json({ post: inserted[0] });
+  } catch (err: unknown) {
+    const status = (err as { status?: number })?.status || 500;
+    const msg = err instanceof Error ? err.message : 'Unable to create post';
+    res.status(status).json({ error: msg });
+  }
 });
 
 router.patch('/:id', requireAuth, async (req: AuthRequest, res) => {
@@ -565,10 +600,7 @@ router.delete('/:id', requireAuth, async (req: AuthRequest, res) => {
     );
     if (!stillReferenced[0]) {
       const filename = path.basename(existing[0].videoUrl);
-      const filePath = path.resolve(VIDEO_UPLOAD_DIR, filename);
-      if (filePath.startsWith(VIDEO_UPLOAD_DIR + path.sep)) {
-        fs.unlink(filePath, () => {});
-      }
+      await removeStoredFile({ storageKey: filename, diskDir: VIDEO_UPLOAD_DIR });
     }
   }
 

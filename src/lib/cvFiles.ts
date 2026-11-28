@@ -59,3 +59,34 @@ export async function downloadCvDocument(params: {
   a.remove();
   URL.revokeObjectURL(url);
 }
+
+export async function downloadCalendarInvite(params: {
+  url: string;
+  fallbackFileName: string;
+  getAuthHeaders: (forceRefresh?: boolean) => Promise<Record<string, string>>;
+}): Promise<void> {
+  const headers = await params.getAuthHeaders();
+  const res = await fetch(params.url, {
+    method: 'GET',
+    headers,
+  });
+
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `Unable to download calendar invite (${res.status})`);
+  }
+
+  const blob = await res.blob();
+  const disposition = res.headers.get('content-disposition') || '';
+  const match = disposition.match(/filename="?([^"]+)"?/i);
+  const fileName = match?.[1] || params.fallbackFileName;
+
+  const objectUrl = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = objectUrl;
+  a.download = fileName;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objectUrl);
+}

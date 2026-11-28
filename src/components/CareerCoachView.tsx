@@ -22,24 +22,14 @@ import { downloadCvDocument, uploadCvDocument } from '../lib/cvFiles';
 import {
   AiInterviewSessionSummary,
   AppTab,
+  CoachActionStep,
+  CoachMessageItem,
+  CoachThreadSummary,
   CvDocumentSummary,
   CvMatchAnalysis,
+  FairUseQuota,
   JobListing,
 } from '../types';
-
-interface FairUseStats {
-  used: number;
-  limit: number;
-  remaining: number;
-}
-
-interface CoachMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  text: string;
-  actionSteps?: string[];
-  suggestedPrompts?: string[];
-}
 
 interface CareerCoachViewProps {
   initialJobId?: number | null;
@@ -74,7 +64,14 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
   const [errorMsg, setErrorMsg] = useState('');
 
   // Overview state
-  const [fairUse, setFairUse] = useState<FairUseStats>({ used: 0, limit: 40, remaining: 40 });
+  const [fairUse, setFairUse] = useState<FairUseQuota>({
+    used: 0,
+    limit: 40,
+    remaining: 40,
+    dailyUsed: 0,
+    dailyLimit: 120,
+    dailyRemaining: 120,
+  });
   const [cvs, setCvs] = useState<CvDocumentSummary[]>([]);
   const [analyses, setAnalyses] = useState<CvMatchAnalysis[]>([]);
   const [interviews, setInterviews] = useState<AiInterviewSessionSummary[]>([]);
@@ -84,11 +81,14 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
   const [selectedCvId, setSelectedCvId] = useState<number | ''>('');
   const [selectedJobId, setSelectedJobId] = useState<number | ''>(initialJobId || '');
 
-  // AI Job Coach chat state
+  // Persisted AI Job Coach chat state
   const [focusArea, setFocusArea] = useState<string>('CV & Positioning');
-  const [chatHistory, setChatHistory] = useState<CoachMessage[]>([]);
+  const [coachThreads, setCoachThreads] = useState<CoachThreadSummary[]>([]);
+  const [activeThreadId, setActiveThreadId] = useState<number | null>(null);
+  const [chatHistory, setChatHistory] = useState<CoachMessageItem[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [coachReplying, setCoachReplying] = useState(false);
+  const [loadingThread, setLoadingThread] = useState(false);
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   // CV Upload & Preview state
@@ -112,15 +112,24 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
   const [activeSessionId, setActiveSessionId] = useState<number | null>(null);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [evaluatingQuestionId, setEvaluatingQuestionId] = useState<string | null>(null);
+  const [followUpDrafts, setFollowUpDrafts] = useState<Record<string, string>>({});
+  const [evaluatingFollowUpId, setEvaluatingFollowUpId] = useState<string | null>(null);
 
-  const applyFairUse = useCallback((next?: Partial<FairUseStats> | null) => {
+  const applyFairUse = useCallback((next?: Partial<FairUseQuota> | null) => {
     if (
       next &&
       typeof next.remaining === 'number' &&
       typeof next.limit === 'number' &&
       typeof next.used === 'number'
     ) {
-      setFairUse({ used: next.used, limit: next.limit, remaining: next.remaining });
+      setFairUse({
+        used: next.used,
+        limit: next.limit,
+        remaining: next.remaining,
+        dailyUsed: typeof next.dailyUsed === 'number' ? next.dailyUsed : undefined,
+        dailyLimit: typeof next.dailyLimit === 'number' ? next.dailyLimit : undefined,
+        dailyRemaining: typeof next.dailyRemaining === 'number' ? next.dailyRemaining : undefined,
+      });
     }
   }, []);
 
@@ -129,10 +138,12 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
     try {
       const [overviewRes, jobsRes] = await Promise.all([
         apiFetch<{
-          fairUse?: FairUseStats;
+          fairUse?: FairUseQuota;
           cvs?: CvDocumentSummary[];
           analyses?: CvMatchAnalysis[];
           interviews?: AiInterviewSessionSummary[];
+          coachThreads?: CoachThreadSummary[];
+          activeThreadMessages?: CoachMessageItem[];
         }>('/api/career/coach/overview'),
         apiFetch<{ jobs?: JobListing[] }>('/api/jobs'),
       ]);
@@ -154,13 +165,23 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
       setInterviews(sessionList);
       setActiveSessionId((prev) => prev || sessionList[0]?.id || null);
 
+      const threadList = Array.isArray(overviewRes?.coachThreads) ? overviewRes.coachThreads : [];
+      setCoachThreads(threadList);
+      if (threadList.length > 0 && !activeThreadId) {
+        setActiveThreadId(threadList[0].id);
+        setFocusArea(threadList[0].focusArea || 'CV & Positioning');
+        setChatHistory(
+          Array.isArray(overviewRes?.activeThreadMessages) ? overviewRes.activeThreadMessages : []
+        );
+      }
+
       setOpenJobs(Array.isArray(jobsRes?.jobs) ? jobsRes.jobs : []);
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to load AI Job Coach workspace.');
     } finally {
       setLoading(false);
     }
-  }, [apiFetch, applyFairUse]);
+  }, [activeThreadId, apiFetch, applyFairUse]);
 
   useEffect(() => {
     loadAll();
@@ -240,14 +261,83 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
     }
   };
 
+  const handleSelectThread = async (thread: CoachThreadSummary) => {
+    setLoadingThread(true);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{ thread: CoachThreadSummary; messages: CoachMessageItem[] }>(
+        `/api/career/coach/threads/${thread.id}/messages`
+      );
+      setActiveThreadId(thread.id);
+      setFocusArea(thread.focusArea || 'CV & Positioning');
+      if (thread.jobId) setSelectedJobId(thread.jobId);
+      if (thread.cvDocumentId) setSelectedCvId(thread.cvDocumentId);
+      setChatHistory(Array.isArray(res.messages) ? res.messages : []);
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to load coaching session.');
+    } finally {
+      setLoadingThread(false);
+    }
+  };
+
+  const handleDeleteThread = async (threadId: number) => {
+    setErrorMsg('');
+    try {
+      await apiFetch(`/api/career/coach/threads/${threadId}`, { method: 'DELETE' });
+      const remaining = coachThreads.filter((t) => t.id !== threadId);
+      setCoachThreads(remaining);
+      if (activeThreadId === threadId) {
+        if (remaining[0]) {
+          await handleSelectThread(remaining[0]);
+        } else {
+          setActiveThreadId(null);
+          setChatHistory([]);
+        }
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete session.');
+    }
+  };
+
+  const handleToggleActionStep = async (
+    messageId: number | string,
+    stepId: string,
+    nextDone: boolean
+  ) => {
+    if (typeof messageId !== 'number') return;
+    setChatHistory((prev) =>
+      prev.map((m) =>
+        m.id === messageId
+          ? {
+              ...m,
+              actionSteps: (m.actionSteps || []).map((s) =>
+                s.id === stepId ? { ...s, done: nextDone } : s
+              ),
+            }
+          : m
+      )
+    );
+    try {
+      await apiFetch(`/api/career/coach/messages/${messageId}/steps/${encodeURIComponent(stepId)}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ done: nextDone }),
+      });
+    } catch {
+      // ignore toggle sync error
+    }
+  };
+
   const handleSendCoachMessage = async (promptOverride?: string) => {
     const text = (promptOverride ?? chatInput).trim();
     if (!text || coachReplying) return;
 
-    const userMsg: CoachMessage = {
-      id: `u-${Date.now()}`,
+    const tempUserId = `u-${Date.now()}`;
+    const userMsg: CoachMessageItem = {
+      id: tempUserId,
       role: 'user',
       text,
+      actionSteps: [],
+      suggestedPrompts: [],
     };
     const nextHistory = [...chatHistory, userMsg];
     setChatHistory(nextHistory);
@@ -257,13 +347,17 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
     try {
       const res = await apiFetch<{
+        thread?: CoachThreadSummary;
+        userMessage?: CoachMessageItem;
+        assistantMessage?: CoachMessageItem;
         reply: string;
-        actionSteps: string[];
+        actionSteps: CoachActionStep[];
         suggestedPrompts: string[];
-        fairUse: FairUseStats;
+        fairUse: FairUseQuota;
       }>('/api/career/coach/chat', {
         method: 'POST',
         body: JSON.stringify({
+          threadId: activeThreadId,
           message: text,
           focusArea,
           cvDocumentId: selectedCvId || null,
@@ -272,16 +366,26 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
         }),
       });
       applyFairUse(res?.fairUse);
-      setChatHistory((prev) => [
-        ...prev,
-        {
+      if (res?.thread) {
+        setActiveThreadId(res.thread.id);
+        setCoachThreads((prev) => [
+          res.thread!,
+          ...prev.filter((t) => t.id !== res.thread!.id),
+        ]);
+      }
+      setChatHistory((prev) => {
+        const replaced = res?.userMessage
+          ? prev.map((m) => (m.id === tempUserId ? res.userMessage! : m))
+          : prev;
+        const assistantItem: CoachMessageItem = res?.assistantMessage || {
           id: `a-${Date.now()}`,
           role: 'assistant',
           text: res?.reply || 'Coaching guidance is ready.',
           actionSteps: Array.isArray(res?.actionSteps) ? res.actionSteps : [],
           suggestedPrompts: Array.isArray(res?.suggestedPrompts) ? res.suggestedPrompts : [],
-        },
-      ]);
+        };
+        return [...replaced, assistantItem];
+      });
     } catch (err: unknown) {
       setErrorMsg(err instanceof Error ? err.message : 'AI Coach failed to respond.');
     } finally {
@@ -307,7 +411,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
               cvDocumentId: selectedCvId || undefined,
             };
 
-      const res = await apiFetch<{ analysis: CvMatchAnalysis; fairUse: FairUseStats }>(
+      const res = await apiFetch<{ analysis: CvMatchAnalysis; fairUse: FairUseQuota }>(
         '/api/career/match-job',
         {
           method: 'POST',
@@ -339,7 +443,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
     setStartingInterview(true);
     setErrorMsg('');
     try {
-      const res = await apiFetch<{ session: AiInterviewSessionSummary; fairUse: FairUseStats }>(
+      const res = await apiFetch<{ session: AiInterviewSessionSummary; fairUse: FairUseQuota }>(
         '/api/career/interviews',
         {
           method: 'POST',
@@ -376,7 +480,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
     try {
       const res = await apiFetch<{
         session: AiInterviewSessionSummary;
-        fairUse: FairUseStats;
+        fairUse: FairUseQuota;
       }>(`/api/career/interviews/${sessionId}/answer`, {
         method: 'POST',
         body: JSON.stringify({ questionId, answer }),
@@ -389,6 +493,34 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
       setErrorMsg(err instanceof Error ? err.message : 'Unable to evaluate answer.');
     } finally {
       setEvaluatingQuestionId(null);
+    }
+  };
+
+  const handleEvaluateFollowUp = async (sessionId: number, questionId: string) => {
+    const followUpAnswer = (followUpDrafts[questionId] || '').trim();
+    if (followUpAnswer.length < 5) {
+      setErrorMsg('Write a brief follow-up answer before submitting.');
+      return;
+    }
+    setEvaluatingFollowUpId(questionId);
+    setErrorMsg('');
+    try {
+      const res = await apiFetch<{
+        session: AiInterviewSessionSummary;
+        fairUse: FairUseQuota;
+      }>(`/api/career/interviews/${sessionId}/followup`, {
+        method: 'POST',
+        body: JSON.stringify({ questionId, followUpAnswer }),
+      });
+      applyFairUse(res?.fairUse);
+      if (res?.session) {
+        setInterviews((prev) => prev.map((s) => (s.id === sessionId ? res.session : s)));
+        setFollowUpDrafts((prev) => ({ ...prev, [questionId]: '' }));
+      }
+    } catch (err: unknown) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to evaluate follow-up answer.');
+    } finally {
+      setEvaluatingFollowUpId(null);
     }
   };
 
@@ -406,7 +538,8 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
             Grounded in your ResuMind profile, uploaded CVs, and live vacancies ·{' '}
             <span className="font-mono tabular-nums">
-              {fairUse?.remaining ?? 40}/{fairUse?.limit ?? 40} hourly AI turns left
+              {fairUse?.remaining ?? 40}/{fairUse?.limit ?? 40} hourly ·{' '}
+              {fairUse?.dailyRemaining ?? 120}/{fairUse?.dailyLimit ?? 120} daily turns left
             </span>
           </p>
         </div>
@@ -573,6 +706,55 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                   </div>
                 </section>
 
+                {coachThreads.length > 0 && (
+                  <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                    <div className="flex items-center justify-between gap-2">
+                      <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        Saved Coaching Sessions
+                      </h2>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setActiveThreadId(null);
+                          setChatHistory([]);
+                        }}
+                        className="text-[11px] font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                      >
+                        + New Session
+                      </button>
+                    </div>
+                    <div className="mt-2.5 divide-y divide-slate-200 dark:divide-slate-800">
+                      {coachThreads.slice(0, 8).map((th) => (
+                        <div
+                          key={th.id}
+                          className={`flex items-center justify-between gap-2 py-2 ${
+                            activeThreadId === th.id ? 'text-[#0F5C4D] dark:text-emerald-400' : ''
+                          }`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() => handleSelectThread(th)}
+                            className="min-w-0 flex-1 text-left"
+                          >
+                            <p className="truncate text-xs font-medium">{th.title}</p>
+                            <p className="truncate text-[10px] text-slate-400">
+                              {th.focusArea} · {new Date(th.updatedAt).toLocaleDateString()}
+                            </p>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteThread(th.id)}
+                            aria-label={`Delete coaching thread ${th.title}`}
+                            className="shrink-0 rounded p-1 text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
                 <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
                   <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
                     Quick Coaching Prompts
@@ -610,10 +792,13 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                       </p>
                     </div>
                   </div>
-                  {chatHistory.length > 0 && (
+                  {(chatHistory.length > 0 || activeThreadId) && (
                     <button
                       type="button"
-                      onClick={() => setChatHistory([])}
+                      onClick={() => {
+                        setActiveThreadId(null);
+                        setChatHistory([]);
+                      }}
                       className="rounded-md border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
                     >
                       New Session
@@ -622,7 +807,11 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                 </div>
 
                 <div className="flex-1 space-y-4 overflow-y-auto p-5">
-                  {chatHistory.length === 0 ? (
+                  {loadingThread ? (
+                    <div className="py-10 text-center text-xs text-slate-500">
+                      Loading saved coaching session...
+                    </div>
+                  ) : chatHistory.length === 0 ? (
                     <div className="mx-auto max-w-lg py-10 text-center">
                       <MessageSquare className="mx-auto h-7 w-7 text-slate-400" />
                       <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
@@ -630,14 +819,14 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                       </h3>
                       <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
                         Get tailored resume bullet rewrites, gap mitigation strategies, salary
-                        negotiation scripts, or interview preparation grounded in your uploaded CV
-                        and selected role.
+                        negotiation scripts, or interview preparation grounded in your uploaded CV,
+                        work history, and match reports.
                       </p>
                     </div>
                   ) : (
                     chatHistory.map((msg) => (
                       <div
-                        key={msg.id}
+                        key={String(msg.id)}
                         className={`flex ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
                       >
                         <div
@@ -649,23 +838,45 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         >
                           <p className="whitespace-pre-wrap">{msg.text}</p>
 
-                          {msg.actionSteps && msg.actionSteps.length > 0 && (
+                          {Array.isArray(msg.actionSteps) && msg.actionSteps.length > 0 && (
                             <div className="mt-3 border-t border-slate-200 pt-2.5 dark:border-slate-800">
                               <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
                                 Recommended Action Steps
                               </p>
-                              <ul className="mt-1.5 space-y-1">
-                                {msg.actionSteps.map((step, idx) => (
-                                  <li key={idx} className="flex items-start gap-1.5">
-                                    <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0F5C4D] dark:text-emerald-400" />
-                                    <span>{step}</span>
-                                  </li>
-                                ))}
+                              <ul className="mt-1.5 space-y-1.5">
+                                {msg.actionSteps.map((rawStep, idx) => {
+                                  const stepObj: CoachActionStep =
+                                    typeof rawStep === 'string'
+                                      ? { id: `step-${idx}`, text: rawStep, done: false }
+                                      : rawStep;
+                                  return (
+                                    <li key={stepObj.id} className="flex items-start gap-2">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(stepObj.done)}
+                                        onChange={(e) =>
+                                          handleToggleActionStep(msg.id, stepObj.id, e.target.checked)
+                                        }
+                                        disabled={typeof msg.id !== 'number'}
+                                        className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-[#0F5C4D] focus:ring-[#0F5C4D]"
+                                      />
+                                      <span
+                                        className={
+                                          stepObj.done
+                                            ? 'line-through opacity-60'
+                                            : ''
+                                        }
+                                      >
+                                        {stepObj.text}
+                                      </span>
+                                    </li>
+                                  );
+                                })}
                               </ul>
                             </div>
                           )}
 
-                          {msg.suggestedPrompts && msg.suggestedPrompts.length > 0 && (
+                          {Array.isArray(msg.suggestedPrompts) && msg.suggestedPrompts.length > 0 && (
                             <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
                               {msg.suggestedPrompts.map((followUp) => (
                                 <button
@@ -1304,7 +1515,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                           </div>
 
                           {q.evaluation ? (
-                            <div className="space-y-2 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+                            <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
                               <p className="text-slate-600 dark:text-slate-400">
                                 <strong>Your Answer:</strong> {q.answer}
                               </p>
@@ -1317,6 +1528,56 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                                     <li key={tIdx}>• {tip}</li>
                                   ))}
                                 </ul>
+                              )}
+
+                              {q.followUpQuestion && (
+                                <div className="mt-2 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                                  <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
+                                    Follow-Up Probe
+                                  </p>
+                                  <p className="mt-1 font-medium text-slate-900 dark:text-white">
+                                    {q.followUpQuestion}
+                                  </p>
+                                  {q.followUpFeedback ? (
+                                    <div className="mt-2 space-y-1 text-slate-700 dark:text-slate-300">
+                                      <p>
+                                        <strong>Your Follow-Up:</strong> {q.followUpAnswer}
+                                      </p>
+                                      <p>
+                                        <strong>Updated Coaching Note:</strong> {q.followUpFeedback}
+                                      </p>
+                                    </div>
+                                  ) : (
+                                    <div className="mt-2 space-y-2">
+                                      <textarea
+                                        rows={2}
+                                        value={followUpDrafts[q.id] || ''}
+                                        onChange={(e) =>
+                                          setFollowUpDrafts((prev) => ({
+                                            ...prev,
+                                            [q.id]: e.target.value,
+                                          }))
+                                        }
+                                        placeholder="Respond to the interviewer's follow-up probe with specific metrics or actions..."
+                                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                                      />
+                                      <div className="flex justify-end">
+                                        <button
+                                          type="button"
+                                          disabled={evaluatingFollowUpId === q.id}
+                                          onClick={() =>
+                                            handleEvaluateFollowUp(activeSession.id, q.id)
+                                          }
+                                          className="rounded-lg bg-[#0F5C4D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-60"
+                                        >
+                                          {evaluatingFollowUpId === q.id
+                                            ? 'Evaluating Follow-Up...'
+                                            : 'Submit Follow-Up'}
+                                        </button>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
                               )}
                             </div>
                           ) : (

@@ -508,7 +508,69 @@ export interface InterviewQuestionItem {
   answer?: string;
   evaluation?: string;
   improvements?: string[];
+  score?: number;
+  followUpQuestion?: string;
+  followUpAnswer?: string;
+  followUpFeedback?: string;
 }
+
+export interface CoachActionStep {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+export const coachThreads = pgTable(
+  'coach_threads',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    title: text('title').notNull().default('Career Coaching Session'),
+    focusArea: text('focus_area').notNull().default('CV & Positioning'),
+    jobId: integer('job_id').references(() => jobs.id, { onDelete: 'set null' }),
+    cvDocumentId: integer('cv_document_id').references(() => cvDocuments.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [index('coach_threads_user_idx').on(table.userId, table.updatedAt)]
+);
+
+export const coachMessages = pgTable(
+  'coach_messages',
+  {
+    id: serial('id').primaryKey(),
+    threadId: integer('thread_id')
+      .references(() => coachThreads.id, { onDelete: 'cascade' })
+      .notNull(),
+    userId: integer('user_id')
+      .references(() => users.id, { onDelete: 'cascade' })
+      .notNull(),
+    role: text('role').notNull(), // 'user' | 'assistant'
+    text: text('text').notNull(),
+    actionSteps: jsonb('action_steps').$type<CoachActionStep[]>().notNull().default([]),
+    suggestedPrompts: jsonb('suggested_prompts').$type<string[]>().notNull().default([]),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('coach_messages_thread_idx').on(table.threadId, table.createdAt)]
+);
+
+export const storedFiles = pgTable(
+  'stored_files',
+  {
+    id: serial('id').primaryKey(),
+    storageKey: text('storage_key').notNull().unique(),
+    scope: text('scope').notNull().default('cv'), // 'cv' | 'video'
+    mimeType: text('mime_type').notNull().default('application/octet-stream'),
+    byteSize: integer('byte_size').notNull().default(0),
+    dataBase64: text('data_base64').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('stored_files_scope_idx').on(table.scope)]
+);
 
 export const aiInterviewSessions = pgTable(
   'ai_interview_sessions',

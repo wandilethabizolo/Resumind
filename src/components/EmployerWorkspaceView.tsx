@@ -20,7 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { downloadCvDocument } from '../lib/cvFiles';
+import { downloadCalendarInvite, downloadCvDocument } from '../lib/cvFiles';
 import { OrganizationSummary } from '../types';
 
 type SubTab =
@@ -2604,9 +2604,32 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                       {iv.locationOrLink ? ` · ${iv.locationOrLink}` : ''}
                                     </p>
                                   </div>
-                                  <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] capitalize dark:bg-slate-800">
-                                    {iv.status}
-                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        selectedOrg &&
+                                        downloadCalendarInvite({
+                                          url: `/api/organizations/${selectedOrg.id}/interviews/${iv.id}/ics`,
+                                          fallbackFileName: `resumind-interview-${iv.id}.ics`,
+                                          getAuthHeaders,
+                                        }).catch((err: unknown) =>
+                                          setError(
+                                            err instanceof Error
+                                              ? err.message
+                                              : 'Unable to download calendar invite'
+                                          )
+                                        )
+                                      }
+                                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-50 dark:border-slate-700"
+                                    >
+                                      <Calendar className="h-3 w-3" />
+                                      .ics
+                                    </button>
+                                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] capitalize dark:bg-slate-800">
+                                      {iv.status}
+                                    </span>
+                                  </div>
                                 </div>
                               ))}
                             </div>
@@ -2635,6 +2658,27 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                 </p>
                               </div>
                               <div className="flex flex-wrap items-center gap-2">
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    selectedOrg &&
+                                    downloadCalendarInvite({
+                                      url: `/api/organizations/${selectedOrg.id}/interviews/${iv.id}/ics`,
+                                      fallbackFileName: `resumind-interview-${iv.id}.ics`,
+                                      getAuthHeaders,
+                                    }).catch((err: unknown) =>
+                                      setError(
+                                        err instanceof Error
+                                          ? err.message
+                                          : 'Unable to download calendar invite'
+                                      )
+                                    )
+                                  }
+                                  className="inline-flex items-center gap-1 rounded border border-[#0F5C4D] px-2 py-1 text-[11px] font-medium text-[#0F5C4D] hover:bg-emerald-50 dark:border-emerald-400 dark:text-emerald-400 dark:hover:bg-slate-800"
+                                >
+                                  <Calendar className="h-3 w-3" />
+                                  Calendar (.ics)
+                                </button>
                                 {canMoveStages && (
                                   <button
                                     type="button"

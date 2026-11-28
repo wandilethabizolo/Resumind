@@ -19,26 +19,61 @@ function getAiClient(): GoogleGenAI {
 }
 
 export const FAIR_USE_LIMIT_PER_HOUR = 40;
+export const FAIR_USE_LIMIT_PER_DAY = 120;
+
+const inFlightAiUsers = new Set<number>();
+
+export async function withAiConcurrencyLock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
+  if (inFlightAiUsers.has(userId)) {
+    const err = new Error(
+      'Another AI request is currently running for your account. Please wait a moment.'
+    ) as Error & { status?: number };
+    err.status = 429;
+    throw err;
+  }
+  inFlightAiUsers.add(userId);
+  try {
+    return await fn();
+  } finally {
+    inFlightAiUsers.delete(userId);
+  }
+}
 
 export interface FairUseStats {
   used: number;
   limit: number;
   remaining: number;
+  dailyUsed: number;
+  dailyLimit: number;
+  dailyRemaining: number;
 }
 
 export async function getAiFairUseStats(userId: number): Promise<FairUseStats> {
   const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-  const rows = await runQuery('ai.fairUseCount', () =>
-    db
-      .select({ total: count() })
-      .from(aiUsageEvents)
-      .where(and(eq(aiUsageEvents.userId, userId), gte(aiUsageEvents.createdAt, oneHourAgo)))
-  );
-  const used = Number(rows[0]?.total ?? 0);
+  const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const [hourlyRows, dailyRows] = await Promise.all([
+    runQuery('ai.fairUseHourCount', () =>
+      db
+        .select({ total: count() })
+        .from(aiUsageEvents)
+        .where(and(eq(aiUsageEvents.userId, userId), gte(aiUsageEvents.createdAt, oneHourAgo)))
+    ),
+    runQuery('ai.fairUseDayCount', () =>
+      db
+        .select({ total: count() })
+        .from(aiUsageEvents)
+        .where(and(eq(aiUsageEvents.userId, userId), gte(aiUsageEvents.createdAt, oneDayAgo)))
+    ),
+  ]);
+  const used = Number(hourlyRows[0]?.total ?? 0);
+  const dailyUsed = Number(dailyRows[0]?.total ?? 0);
   return {
     used,
     limit: FAIR_USE_LIMIT_PER_HOUR,
     remaining: Math.max(0, FAIR_USE_LIMIT_PER_HOUR - used),
+    dailyUsed,
+    dailyLimit: FAIR_USE_LIMIT_PER_DAY,
+    dailyRemaining: Math.max(0, FAIR_USE_LIMIT_PER_DAY - dailyUsed),
   };
 }
 
@@ -47,6 +82,13 @@ export async function enforceAiFairUse(userId: number, feature: string): Promise
   if (stats.used >= FAIR_USE_LIMIT_PER_HOUR) {
     const err = new Error(
       'Fair-use hourly rate limit reached for AI tools. Please try again shortly.'
+    ) as Error & { status?: number };
+    err.status = 429;
+    throw err;
+  }
+  if (stats.dailyUsed >= FAIR_USE_LIMIT_PER_DAY) {
+    const err = new Error(
+      `Daily AI fair-use limit reached (${FAIR_USE_LIMIT_PER_DAY} calls per 24 hours). Please try again tomorrow.`
     ) as Error & { status?: number };
     err.status = 429;
     throw err;
@@ -60,6 +102,9 @@ export async function enforceAiFairUse(userId: number, feature: string): Promise
     used: stats.used + 1,
     limit: FAIR_USE_LIMIT_PER_HOUR,
     remaining: Math.max(0, FAIR_USE_LIMIT_PER_HOUR - (stats.used + 1)),
+    dailyUsed: stats.dailyUsed + 1,
+    dailyLimit: FAIR_USE_LIMIT_PER_DAY,
+    dailyRemaining: Math.max(0, FAIR_USE_LIMIT_PER_DAY - (stats.dailyUsed + 1)),
   };
 }
 
@@ -319,6 +364,12 @@ export async function coachJobSeekerWithGemini(params: {
   candidateHeadline?: string;
   candidateLocation?: string;
   candidateSkills?: string[];
+  experiencesSummary?: string;
+  educationSummary?: string;
+  recentMatchSummary?: string;
+  recentInterviewSummary?: string;
+  pendingActionSteps?: string[];
+  completedActionSteps?: string[];
   cvText?: string;
   targetJob?: {
     title: string;
@@ -329,7 +380,7 @@ export async function coachJobSeekerWithGemini(params: {
 }) {
   const ai = getAiClient();
   const historyTranscript = params.history
-    .slice(-8)
+    .slice(-10)
     .map((m) => `${m.role === 'user' ? 'Candidate' : 'Coach'}: ${m.text}`)
     .join('\n');
 
@@ -340,6 +391,12 @@ Focus Area: ${params.focusArea || 'General Career & Job Strategy'}
 Candidate Headline: ${params.candidateHeadline || 'Not specified'}
 Location: ${params.candidateLocation || 'Not specified'}
 Listed Skills: ${(params.candidateSkills || []).join(', ') || 'None listed'}
+${params.experiencesSummary ? `\nExperience Highlights:\n${params.experiencesSummary}` : ''}
+${params.educationSummary ? `\nEducation:\n${params.educationSummary}` : ''}
+${params.recentMatchSummary ? `\nRecent CV Job Match Gaps & Scores:\n${params.recentMatchSummary}` : ''}
+${params.recentInterviewSummary ? `\nRecent Mock Interview Performance:\n${params.recentInterviewSummary}` : ''}
+${params.completedActionSteps?.length ? `\nAction Steps Already Completed by Candidate:\n- ${params.completedActionSteps.join('\n- ')}` : ''}
+${params.pendingActionSteps?.length ? `\nOpen Pending Action Steps:\n- ${params.pendingActionSteps.join('\n- ')}` : ''}
 ${params.cvText ? `\nActive CV Extract:\n${params.cvText.slice(0, 6000)}` : '\nActive CV Extract: No CV uploaded yet.'}
 ${
   params.targetJob
@@ -352,11 +409,15 @@ Latest Candidate Question / Request:
 ${params.message}`,
     config: {
       systemInstruction:
-        'You are ResuMind AI Job Coach, a pragmatic, encouraging, and deeply practical career coach. Ground every piece of advice in the candidate profile, CV extract, and target vacancy when provided. Give specific wording, quantifiable impact framing, salary/negotiation tactics, or interview prep rather than generic platitudes.',
+        'You are ResuMind AI Job Coach, a pragmatic, encouraging, and deeply practical career coach. Ground every piece of advice in the candidate profile, work history, CV extract, match-gap findings, interview performance, completed action steps, and target vacancy when provided. Give specific wording, before/after CV bullet rewrites, quantifiable impact framing, salary/negotiation tactics, or interview prep rather than generic platitudes.',
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
         properties: {
+          threadTitle: {
+            type: Type.STRING,
+            description: 'Short 3-6 word topic title summarizing this coaching session.',
+          },
           reply: {
             type: Type.STRING,
             description: 'Clear, structured coaching response in markdown-free plain paragraphs or crisp bullet points.',
@@ -372,13 +433,14 @@ ${params.message}`,
             description: '2-3 natural follow-up questions the candidate might ask next.',
           },
         },
-        required: ['reply', 'actionSteps', 'suggestedPrompts'],
+        required: ['threadTitle', 'reply', 'actionSteps', 'suggestedPrompts'],
       },
     },
   });
 
   const parsed = JSON.parse((response.text ?? '{}').trim());
   return {
+    threadTitle: String(parsed.threadTitle ?? '').trim() || 'Career Coaching Session',
     reply: String(parsed.reply ?? ''),
     actionSteps: Array.isArray(parsed.actionSteps) ? parsed.actionSteps.map(String) : [],
     suggestedPrompts: Array.isArray(parsed.suggestedPrompts)
@@ -408,7 +470,7 @@ ${params.answer}
 ${params.cvText ? `\nCandidate CV Reference:\n${params.cvText.slice(0, 3500)}` : ''}`,
     config: {
       systemInstruction:
-        'You are a senior hiring panel interviewer and interview coach. Evaluate answers using STAR clarity, technical/domain depth, concrete outcomes, and communication precision. Be encouraging yet specific.',
+        'You are a senior hiring panel interviewer and interview coach. Evaluate answers using STAR clarity, technical/domain depth, concrete outcomes, and communication precision. If the score is below 7/10 or lacks measurable outcomes, provide a sharp single followUpQuestion to probe for stronger evidence.',
       responseMimeType: 'application/json',
       responseSchema: {
         type: Type.OBJECT,
@@ -426,18 +488,69 @@ ${params.cvText ? `\nCandidate CV Reference:\n${params.cvText.slice(0, 3500)}` :
             items: { type: Type.STRING },
             description: '2-4 specific ways to strengthen this answer or metrics to include.',
           },
+          followUpQuestion: {
+            type: Type.STRING,
+            description:
+              'If score < 7, a focused follow-up interview probe asking for missing STAR metrics or technical specifics; empty string if score >= 7.',
+          },
         },
-        required: ['score', 'evaluation', 'improvements'],
+        required: ['score', 'evaluation', 'improvements', 'followUpQuestion'],
       },
     },
   });
 
   const parsed = JSON.parse((response.text ?? '{}').trim());
   const rawScore = Number(parsed.score ?? 5);
+  const score = Number.isFinite(rawScore) ? Math.max(1, Math.min(10, Math.round(rawScore))) : 5;
   return {
-    score: Number.isFinite(rawScore) ? Math.max(1, Math.min(10, Math.round(rawScore))) : 5,
+    score,
     evaluation: String(parsed.evaluation ?? ''),
     improvements: Array.isArray(parsed.improvements) ? parsed.improvements.map(String) : [],
+    followUpQuestion:
+      score < 7 && typeof parsed.followUpQuestion === 'string' && parsed.followUpQuestion.trim()
+        ? parsed.followUpQuestion.trim()
+        : undefined,
+  };
+}
+
+export async function evaluateInterviewFollowUpWithGemini(params: {
+  targetRole: string;
+  experienceLevel: string;
+  originalQuestion: string;
+  originalAnswer: string;
+  followUpQuestion: string;
+  followUpAnswer: string;
+}) {
+  const ai = getAiClient();
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: `Evaluate the candidate's follow-up interview clarification.
+
+Role: ${params.targetRole} (${params.experienceLevel} level)
+Original Question: ${params.originalQuestion}
+Initial Answer: ${params.originalAnswer}
+Follow-Up Probe: ${params.followUpQuestion}
+Follow-Up Answer: ${params.followUpAnswer}`,
+    config: {
+      systemInstruction:
+        'You are a senior hiring panel interviewer. Assess how effectively the candidate answered the follow-up probe with concrete evidence or metrics, and provide an updated overall score (1-10) for the full exchange.',
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: Type.OBJECT,
+        properties: {
+          updatedScore: { type: Type.INTEGER },
+          followUpFeedback: { type: Type.STRING },
+        },
+        required: ['updatedScore', 'followUpFeedback'],
+      },
+    },
+  });
+
+  const parsed = JSON.parse((response.text ?? '{}').trim());
+  const rawScore = Number(parsed.updatedScore ?? 7);
+  return {
+    updatedScore: Number.isFinite(rawScore) ? Math.max(1, Math.min(10, Math.round(rawScore))) : 7,
+    followUpFeedback: String(parsed.followUpFeedback ?? ''),
   };
 }
 

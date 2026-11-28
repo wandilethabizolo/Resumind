@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { Router } from 'express';
-import { and, desc, eq, inArray, ne } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, ne } from 'drizzle-orm';
 import { db, runQuery } from '../../db/index.ts';
 import {
   conversationMembers,
@@ -18,13 +18,32 @@ import {
 import { z } from 'zod';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import { getClientIp, recordAuditEvent } from '../services/audit.ts';
+import { USER_LIMITS } from '../services/limits.ts';
 import { buildOtpAuthUri, generateTotpSecret, verifyTotpCode } from '../services/totp.ts';
 
 const router = Router();
 
 router.post('/session', requireAuth, async (req: AuthRequest, res) => {
   try {
-    const dbUser = req.dbUser!;
+    let dbUser = req.dbUser!;
+
+    const firebaseDisplayName =
+      typeof req.firebaseUser?.name === 'string' ? req.firebaseUser.name.trim() : '';
+    const defaultPrefix = dbUser.email.split('@')[0] || 'ResuMind Member';
+    if (
+      firebaseDisplayName &&
+      firebaseDisplayName !== dbUser.fullName &&
+      (dbUser.fullName === defaultPrefix || dbUser.fullName === 'ResuMind Member')
+    ) {
+      const [renamed] = await runQuery('auth.syncDisplayName', () =>
+        db
+          .update(users)
+          .set({ fullName: firebaseDisplayName.slice(0, 120), updatedAt: new Date() })
+          .where(eq(users.id, dbUser.id))
+          .returning()
+      );
+      if (renamed) dbUser = renamed;
+    }
 
     let sessionKey = req.headers['x-session-key'] as string | undefined;
     let activeSession = req.sessionRecord;
@@ -43,6 +62,28 @@ router.post('/session', requireAuth, async (req: AuthRequest, res) => {
     }
 
     if (!activeSession) {
+      const existingActive = await runQuery('auth.countActiveSessions', () =>
+        db
+          .select({ id: sessions.id })
+          .from(sessions)
+          .where(
+            and(
+              eq(sessions.userId, dbUser.id),
+              eq(sessions.revoked, false),
+              gt(sessions.expiresAt, new Date())
+            )
+          )
+          .orderBy(asc(sessions.lastActiveAt))
+      );
+
+      if (existingActive.length >= USER_LIMITS.MAX_ACTIVE_SESSIONS_PER_USER) {
+        const toRevokeCount = existingActive.length - USER_LIMITS.MAX_ACTIVE_SESSIONS_PER_USER + 1;
+        const oldestIds = existingActive.slice(0, toRevokeCount).map((s) => s.id);
+        await runQuery('auth.trimOldSessions', () =>
+          db.update(sessions).set({ revoked: true }).where(inArray(sessions.id, oldestIds))
+        );
+      }
+
       sessionKey = crypto.randomBytes(24).toString('hex');
       const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
       const inserted = await runQuery('auth.createSession', () =>

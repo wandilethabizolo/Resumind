@@ -75,10 +75,26 @@ async function bootstrap() {
 
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 600,
+    max: 2000,
     standardHeaders: true,
     legacyHeaders: false,
     message: { error: 'Too many requests. Please slow down and try again.' },
+  });
+
+  const authLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 45,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many authentication attempts. Please wait a few minutes and try again.' },
+  });
+
+  const mfaLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many verification code attempts. Please wait 15 minutes before retrying.' },
   });
 
   app.use('/api', apiLimiter);
@@ -89,7 +105,9 @@ async function bootstrap() {
   });
 
   // Domain API Routes
-  app.use('/api/auth', authRoutes);
+  app.use('/api/auth/mfa/verify', mfaLimiter);
+  app.use('/api/auth/mfa/disable', mfaLimiter);
+  app.use('/api/auth', authLimiter, authRoutes);
   app.use('/api/profiles', profilesRoutes);
   app.use('/api/network', networkRoutes);
   app.use('/api/feed', feedRoutes);
