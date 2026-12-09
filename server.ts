@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import http from 'http';
 import path from 'path';
+import zlib from 'zlib';
 import express, { NextFunction, Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -72,6 +73,34 @@ async function bootstrap() {
 
   app.use(express.json({ limit: '4mb' }));
   app.use(express.urlencoded({ extended: true, limit: '4mb' }));
+
+  // Lightweight gzip compression for JSON & text payloads to speed up API operations
+  app.use((req: Request, res: Response, next: NextFunction) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!/\bgzip\b/i.test(acceptEncoding) || req.headers.range) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: unknown) => {
+      if (res.headersSent) return res;
+      const serialized = JSON.stringify(body);
+      if (!serialized || serialized.length < 1024) {
+        return origJson(body);
+      }
+      zlib.gzip(Buffer.from(serialized, 'utf8'), (err, compressed) => {
+        if (err || res.headersSent) {
+          return origJson(body);
+        }
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.setHeader('Content-Encoding', 'gzip');
+        res.setHeader('Vary', 'Accept-Encoding');
+        res.removeHeader('Content-Length');
+        res.end(compressed);
+      });
+      return res;
+    }) as Response['json'];
+    next();
+  });
 
   const apiLimiter = rateLimit({
     windowMs: 15 * 60 * 1000,

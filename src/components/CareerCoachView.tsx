@@ -18,6 +18,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { downloadCvDocument, uploadCvDocument } from '../lib/cvFiles';
 import {
   AiInterviewSessionSummary,
@@ -58,6 +59,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
   onNavigate,
 }) => {
   const { user, profile, apiFetch, getAuthHeaders } = useAuth();
+  const { showToast } = useToast();
   const [subTab, setSubTab] = useState<'coach' | 'cv' | 'interviews'>('coach');
   const [loading, setLoading] = useState(true);
   const [statusMsg, setStatusMsg] = useState('');
@@ -85,6 +87,8 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
   const [focusArea, setFocusArea] = useState<string>('CV & Positioning');
   const [coachThreads, setCoachThreads] = useState<CoachThreadSummary[]>([]);
   const [activeThreadId, setActiveThreadId] = useState<number | null>(null);
+  const activeThreadIdRef = useRef<number | null>(null);
+  activeThreadIdRef.current = activeThreadId;
   const [chatHistory, setChatHistory] = useState<CoachMessageItem[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [coachReplying, setCoachReplying] = useState(false);
@@ -167,7 +171,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
       const threadList = Array.isArray(overviewRes?.coachThreads) ? overviewRes.coachThreads : [];
       setCoachThreads(threadList);
-      if (threadList.length > 0 && !activeThreadId) {
+      if (threadList.length > 0 && !activeThreadIdRef.current) {
         setActiveThreadId(threadList[0].id);
         setFocusArea(threadList[0].focusArea || 'CV & Positioning');
         setChatHistory(
@@ -181,7 +185,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
     } finally {
       setLoading(false);
     }
-  }, [activeThreadId, apiFetch, applyFairUse]);
+  }, [apiFetch, applyFairUse]);
 
   useEffect(() => {
     loadAll();
@@ -213,11 +217,15 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
         getAuthHeaders,
       });
       setCvTitleInput('');
-      setStatusMsg(`Uploaded and indexed "${uploaded.title}".`);
+      const msg = `Uploaded and indexed "${uploaded.title}".`;
+      setStatusMsg(msg);
+      showToast(msg, 'success');
       await loadAll();
       setSelectedCvId(uploaded.id);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'CV upload failed.');
+      const msg = err instanceof Error ? err.message : 'CV upload failed.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
       setUploadingCv(false);
       e.target.value = '';
@@ -229,10 +237,13 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
     try {
       await apiFetch(`/api/career/cvs/${cvId}/primary`, { method: 'PATCH' });
       setStatusMsg('Primary CV updated.');
+      showToast('Primary CV updated.', 'success');
       await loadAll();
       setSelectedCvId(cvId);
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to set primary CV.');
+      const msg = err instanceof Error ? err.message : 'Unable to set primary CV.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -242,9 +253,12 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
       await apiFetch(`/api/career/cvs/${cvId}`, { method: 'DELETE' });
       if (previewCv?.id === cvId) setPreviewCv(null);
       setStatusMsg('CV deleted from your vault.');
+      showToast('CV deleted from your vault.', 'info');
       await loadAll();
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete CV.');
+      const msg = err instanceof Error ? err.message : 'Unable to delete CV.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -257,7 +271,9 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
         getAuthHeaders,
       });
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to download CV.');
+      const msg = err instanceof Error ? err.message : 'Unable to download CV.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -286,6 +302,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
       await apiFetch(`/api/career/coach/threads/${threadId}`, { method: 'DELETE' });
       const remaining = coachThreads.filter((t) => t.id !== threadId);
       setCoachThreads(remaining);
+      showToast('Coaching session deleted.', 'info');
       if (activeThreadId === threadId) {
         if (remaining[0]) {
           await handleSelectThread(remaining[0]);
@@ -295,7 +312,9 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
         }
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to delete session.');
+      const msg = err instanceof Error ? err.message : 'Unable to delete session.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -423,9 +442,12 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
         setActiveAnalysis(res.analysis);
         setAnalyses((prev) => [res.analysis, ...prev]);
         setStatusMsg('CV Job Match analysis complete.');
+        showToast('CV Job Match analysis complete.', 'success');
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Job match analysis failed.');
+      const msg = err instanceof Error ? err.message : 'Job match analysis failed.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
       setAnalyzingMatch(false);
     }
@@ -461,9 +483,12 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
         setActiveSessionId(res.session.id);
         setInterviewRole('');
         setStatusMsg('Practice interview session ready.');
+        showToast('Practice interview session ready.', 'success');
       }
     } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to start mock interview.');
+      const msg = err instanceof Error ? err.message : 'Unable to start mock interview.';
+      setErrorMsg(msg);
+      showToast(msg, 'error');
     } finally {
       setStartingInterview(false);
     }
@@ -530,9 +555,9 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
   return (
     <div className="mx-auto max-w-6xl space-y-5 px-4 py-6">
       {/* Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] pb-4 dark:border-[#293548]">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+          <h1 className="font-display text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
             AI Job Coach &amp; CV Studio
           </h1>
           <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-400">
@@ -544,7 +569,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+        <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-lg border border-[#E2E8F0] bg-[#F1F5F9] p-1 dark:border-[#293548] dark:bg-[#0B1220]">
           {(
             [
               { id: 'coach', label: 'AI Job Coach', icon: Compass },
@@ -560,8 +585,8 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                 onClick={() => setSubTab(tab.id)}
                 className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors whitespace-nowrap shrink-0 ${
                   subTab === tab.id
-                    ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
-                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                    ? 'bg-white text-[#0F172A] shadow-sm dark:bg-[#151F30] dark:text-[#F1F5F9]'
+                    : 'text-slate-600 hover:text-[#0F172A] dark:text-slate-300 dark:hover:text-[#F1F5F9]'
                 }`}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -584,9 +609,24 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
       )}
 
       {loading ? (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-          <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white lg:col-span-4 dark:border-slate-800 dark:bg-slate-900" />
-          <div className="h-64 animate-pulse rounded-xl border border-slate-200 bg-white lg:col-span-8 dark:border-slate-800 dark:bg-slate-900" />
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12" aria-busy="true" aria-label="Loading AI Job Coach">
+          <div className="space-y-4 lg:col-span-4">
+            <div className="animate-pulse space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+              <div className="h-4 w-32 rounded bg-slate-200 dark:bg-[#1C293E]" />
+              <div className="h-9 w-full rounded bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+              <div className="h-9 w-full rounded bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+              <div className="h-9 w-full rounded bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+            </div>
+            <div className="h-40 animate-pulse rounded-xl border border-[#E2E8F0] bg-white dark:border-[#293548] dark:bg-[#151F30]" />
+          </div>
+          <div className="flex min-h-[460px] animate-pulse flex-col justify-between rounded-xl border border-[#E2E8F0] bg-white p-5 lg:col-span-8 dark:border-[#293548] dark:bg-[#151F30]">
+            <div className="h-5 w-48 rounded bg-slate-200 dark:bg-[#1C293E]" />
+            <div className="space-y-3">
+              <div className="ml-auto h-12 w-2/3 rounded-xl bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+              <div className="h-20 w-3/4 rounded-xl bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+            </div>
+            <div className="h-10 w-full rounded-lg bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+          </div>
         </div>
       ) : (
         <>
@@ -597,8 +637,8 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               {/* Left Rail: Grounding Context */}
               <aside className="space-y-4 lg:col-span-4">
-                <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                  <h2 className="font-display text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                     Coaching Context
                   </h2>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -607,13 +647,13 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
                   <div className="mt-4 space-y-3">
                     <div>
-                      <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      <label className="block text-xs font-medium text-[#0F172A] dark:text-slate-300">
                         Coaching Focus
                       </label>
                       <select
                         value={focusArea}
                         onChange={(e) => setFocusArea(e.target.value)}
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         {FOCUS_AREAS.map((area) => (
                           <option key={area} value={area}>
@@ -625,13 +665,13 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
                     <div>
                       <div className="flex items-center justify-between">
-                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        <label className="block text-xs font-medium text-[#0F172A] dark:text-slate-300">
                           Active Resume / CV
                         </label>
                         <button
                           type="button"
                           onClick={() => setSubTab('cv')}
-                          className="text-[11px] font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                          className="text-[11px] font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                         >
                           Manage CVs
                         </button>
@@ -641,7 +681,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         onChange={(e) =>
                           setSelectedCvId(e.target.value ? Number(e.target.value) : '')
                         }
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="">Profile skills &amp; summary only</option>
                         {cvs.map((c) => (
@@ -655,14 +695,14 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
                     <div>
                       <div className="flex items-center justify-between">
-                        <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                        <label className="block text-xs font-medium text-[#0F172A] dark:text-slate-300">
                           Target Open Vacancy (optional)
                         </label>
                         {onNavigate && (
                           <button
                             type="button"
                             onClick={() => onNavigate('jobs')}
-                            className="text-[11px] font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                            className="text-[11px] font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                           >
                             Browse Jobs
                           </button>
@@ -673,7 +713,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         onChange={(e) =>
                           setSelectedJobId(e.target.value ? Number(e.target.value) : '')
                         }
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="">General career coaching (no specific vacancy)</option>
                         {openJobs.map((j) => (
@@ -685,8 +725,8 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                     </div>
                   </div>
 
-                  <div className="mt-4 border-t border-slate-200 pt-3 text-xs text-slate-500 dark:border-slate-800">
-                    <p className="font-medium text-slate-700 dark:text-slate-300">
+                  <div className="mt-4 border-t border-[#E2E8F0] pt-3 text-xs text-slate-500 dark:border-[#293548] dark:text-slate-400">
+                    <p className="font-medium text-[#0F172A] dark:text-slate-200">
                       Signed-in Profile Snapshot
                     </p>
                     <p className="mt-1 truncate">{user?.fullName}</p>
@@ -697,7 +737,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                       <button
                         type="button"
                         onClick={() => setSubTab('cv')}
-                        className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#0F5C4D] px-3 py-2 text-xs font-medium text-[#0F5C4D] hover:bg-emerald-50 dark:border-emerald-400 dark:text-emerald-400 dark:hover:bg-slate-800"
+                        className="mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#2563EB] px-3 py-2 text-xs font-medium text-[#2563EB] transition-colors hover:bg-blue-50 dark:border-[#60A5FA] dark:text-[#60A5FA] dark:hover:bg-[#1C293E]"
                       >
                         <Upload className="h-3.5 w-3.5" />
                         Upload CV for Personalized Coaching
@@ -707,9 +747,9 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                 </section>
 
                 {coachThreads.length > 0 && (
-                  <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                  <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
                     <div className="flex items-center justify-between gap-2">
-                      <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                         Saved Coaching Sessions
                       </h2>
                       <button
@@ -718,17 +758,19 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                           setActiveThreadId(null);
                           setChatHistory([]);
                         }}
-                        className="text-[11px] font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                        className="text-[11px] font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                       >
                         + New Session
                       </button>
                     </div>
-                    <div className="mt-2.5 divide-y divide-slate-200 dark:divide-slate-800">
+                    <div className="mt-2.5 divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                       {coachThreads.slice(0, 8).map((th) => (
                         <div
                           key={th.id}
                           className={`flex items-center justify-between gap-2 py-2 ${
-                            activeThreadId === th.id ? 'text-[#0F5C4D] dark:text-emerald-400' : ''
+                            activeThreadId === th.id
+                              ? 'text-[#2563EB] dark:text-[#60A5FA]'
+                              : 'text-[#0F172A] dark:text-[#F1F5F9]'
                           }`}
                         >
                           <button
@@ -755,18 +797,18 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                   </section>
                 )}
 
-                <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                  <h2 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                     Quick Coaching Prompts
                   </h2>
-                  <div className="mt-2.5 divide-y divide-slate-200 dark:divide-slate-800">
+                  <div className="mt-2.5 divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                     {QUICK_COACH_PROMPTS.map((prompt) => (
                       <button
                         key={prompt}
                         type="button"
                         disabled={coachReplying}
                         onClick={() => handleSendCoachMessage(prompt)}
-                        className="flex w-full items-start justify-between gap-2 py-2.5 text-left text-xs text-slate-700 hover:text-[#0F5C4D] disabled:opacity-50 dark:text-slate-300 dark:hover:text-emerald-400"
+                        className="flex w-full items-start justify-between gap-2 py-2.5 text-left text-xs text-slate-700 transition-colors hover:text-[#2563EB] disabled:opacity-50 dark:text-slate-300 dark:hover:text-[#60A5FA]"
                       >
                         <span>{prompt}</span>
                         <ArrowRight className="mt-0.5 h-3.5 w-3.5 shrink-0 opacity-60" />
@@ -777,15 +819,15 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
               </aside>
 
               {/* Main Conversation Panel */}
-              <section className="flex min-h-[540px] flex-col overflow-hidden rounded-xl border border-slate-200 bg-white lg:col-span-8 dark:border-slate-800 dark:bg-slate-900">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+              <section className="flex min-h-[540px] flex-col overflow-hidden rounded-xl border border-[#E2E8F0] bg-white lg:col-span-8 dark:border-[#293548] dark:bg-[#151F30]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#293548]">
                   <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-[#0F5C4D] dark:text-emerald-400" />
+                    <Sparkles className="h-4 w-4 text-[#2563EB] dark:text-[#60A5FA]" />
                     <div>
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      <h2 className="font-display text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         {focusArea} Session
                       </h2>
-                      <p className="text-[11px] text-slate-500">
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
                         {activeJobObj
                           ? `Target: ${activeJobObj.title} at ${activeJobObj.organization.name}`
                           : 'General career & job readiness guidance'}
@@ -799,7 +841,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         setActiveThreadId(null);
                         setChatHistory([]);
                       }}
-                      className="rounded-md border border-slate-200 px-2.5 py-1 text-xs text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                      className="rounded-md border border-[#E2E8F0] px-2.5 py-1 text-xs text-slate-600 transition-colors hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-slate-300 dark:hover:bg-[#1C293E]"
                     >
                       New Session
                     </button>
@@ -808,13 +850,15 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
                 <div className="flex-1 space-y-4 overflow-y-auto p-5">
                   {loadingThread ? (
-                    <div className="py-10 text-center text-xs text-slate-500">
-                      Loading saved coaching session...
+                    <div className="space-y-4 py-4" aria-busy="true" aria-label="Loading coaching session">
+                      <div className="ml-auto h-12 w-2/3 animate-pulse rounded-xl bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+                      <div className="h-24 w-4/5 animate-pulse rounded-xl bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
+                      <div className="ml-auto h-10 w-1/2 animate-pulse rounded-xl bg-[#F1F5F9] dark:bg-[#1C293E]/70" />
                     </div>
                   ) : chatHistory.length === 0 ? (
                     <div className="mx-auto max-w-lg py-10 text-center">
                       <MessageSquare className="mx-auto h-7 w-7 text-slate-400" />
-                      <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
+                      <h3 className="mt-3 font-display text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Ask your AI Job Coach anything about your next move
                       </h3>
                       <p className="mt-1 text-xs leading-relaxed text-slate-500 dark:text-slate-400">
@@ -832,15 +876,15 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         <div
                           className={`max-w-[85%] rounded-xl px-4 py-3 text-xs leading-relaxed ${
                             msg.role === 'user'
-                              ? 'bg-[#0F5C4D] text-white'
-                              : 'border border-slate-200 bg-slate-50 text-slate-800 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-200'
+                              ? 'bg-[#2563EB] text-white dark:bg-[#60A5FA] dark:text-[#0B1220]'
+                              : 'border border-[#E2E8F0] bg-[#F8FAFC] text-[#0F172A] dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9]'
                           }`}
                         >
                           <p className="whitespace-pre-wrap">{msg.text}</p>
 
                           {Array.isArray(msg.actionSteps) && msg.actionSteps.length > 0 && (
-                            <div className="mt-3 border-t border-slate-200 pt-2.5 dark:border-slate-800">
-                              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                            <div className="mt-3 border-t border-[#E2E8F0] pt-2.5 dark:border-[#293548]">
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                                 Recommended Action Steps
                               </p>
                               <ul className="mt-1.5 space-y-1.5">
@@ -858,7 +902,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                                           handleToggleActionStep(msg.id, stepObj.id, e.target.checked)
                                         }
                                         disabled={typeof msg.id !== 'number'}
-                                        className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-slate-300 text-[#0F5C4D] focus:ring-[#0F5C4D]"
+                                        className="mt-0.5 h-3.5 w-3.5 shrink-0 rounded border-[#E2E8F0] text-[#2563EB] focus:ring-[#2563EB] dark:border-[#293548] dark:text-[#60A5FA]"
                                       />
                                       <span
                                         className={
@@ -877,14 +921,14 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                           )}
 
                           {Array.isArray(msg.suggestedPrompts) && msg.suggestedPrompts.length > 0 && (
-                            <div className="mt-3 flex flex-wrap gap-1.5 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                            <div className="mt-3 flex flex-wrap gap-1.5 border-t border-[#E2E8F0] pt-2.5 dark:border-[#293548]">
                               {msg.suggestedPrompts.map((followUp) => (
                                 <button
                                   key={followUp}
                                   type="button"
                                   disabled={coachReplying}
                                   onClick={() => handleSendCoachMessage(followUp)}
-                                  className="rounded-md border border-slate-300 bg-white px-2.5 py-1 text-left text-[11px] font-medium text-slate-700 hover:border-[#0F5C4D] hover:text-[#0F5C4D] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:border-emerald-400 dark:hover:text-emerald-400"
+                                  className="rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-left text-[11px] font-medium text-[#0F172A] transition-colors hover:border-[#2563EB] hover:text-[#2563EB] dark:border-[#293548] dark:bg-[#151F30] dark:text-slate-200 dark:hover:border-[#60A5FA] dark:hover:text-[#60A5FA]"
                                 >
                                   {followUp}
                                 </button>
@@ -898,7 +942,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
                   {coachReplying && (
                     <div className="flex justify-start">
-                      <div className="rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-950">
+                      <div className="rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] px-4 py-3 text-xs text-slate-500 dark:border-[#293548] dark:bg-[#0B1220] dark:text-slate-400">
                         Reviewing your background and formulating coaching advice...
                       </div>
                     </div>
@@ -911,19 +955,19 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                     e.preventDefault();
                     handleSendCoachMessage();
                   }}
-                  className="flex items-center gap-2 border-t border-slate-200 p-3 dark:border-slate-800"
+                  className="flex items-center gap-2 border-t border-[#E2E8F0] p-3 dark:border-[#293548]"
                 >
                   <input
                     type="text"
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     placeholder="Ask for CV improvements, interview strategy, or career advice..."
-                    className="flex-1 rounded-lg border border-slate-300 bg-slate-50 px-3 py-2 text-xs focus:border-[#0F5C4D] focus:bg-white focus:outline-none dark:border-slate-700 dark:bg-slate-950"
+                    className="flex-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                   />
                   <button
                     type="submit"
                     disabled={coachReplying || chatInput.trim().length < 2}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-50 whitespace-nowrap shrink-0"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] disabled:opacity-50 dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD] whitespace-nowrap shrink-0"
                   >
                     <Send className="h-3.5 w-3.5" />
                     Ask Coach
@@ -940,8 +984,8 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               {/* Left: CV Upload & Vault */}
               <div className="space-y-4 lg:col-span-5">
-                <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                  <h2 className="font-display text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                     Upload Resume or CV
                   </h2>
                   <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
@@ -955,7 +999,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                       value={cvTitleInput}
                       onChange={(e) => setCvTitleInput(e.target.value)}
                       placeholder="CV label (optional, e.g. Backend Engineering CV)"
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       ref={fileInputRef}
@@ -968,7 +1012,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                       type="button"
                       disabled={uploadingCv}
                       onClick={() => fileInputRef.current?.click()}
-                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-[#0F5C4D] bg-emerald-50/40 px-4 py-3 text-xs font-medium text-[#0F5C4D] hover:bg-emerald-50 disabled:opacity-60 dark:border-emerald-500 dark:bg-emerald-950/20 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                      className="flex w-full items-center justify-center gap-2 rounded-lg border border-dashed border-[#2563EB] bg-blue-50/50 px-4 py-3 text-xs font-medium text-[#2563EB] transition-colors hover:bg-blue-50 disabled:opacity-60 dark:border-[#60A5FA] dark:bg-[#1C293E]/60 dark:text-[#60A5FA] dark:hover:bg-[#1C293E]"
                     >
                       <Upload className="h-4 w-4" />
                       {uploadingCv ? 'Uploading & extracting text...' : 'Choose PDF, DOCX, or TXT CV'}
@@ -976,37 +1020,37 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                   </div>
                 </section>
 
-                <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                  <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-                    <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <section className="rounded-xl border border-[#E2E8F0] bg-white dark:border-[#293548] dark:bg-[#151F30]">
+                  <div className="flex items-center justify-between border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#293548]">
+                    <h2 className="font-display text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                       Your CV Vault
                     </h2>
-                    <span className="font-mono text-xs text-slate-500 tabular-nums">
+                    <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
                       {cvs.length}
                     </span>
                   </div>
 
                   {cvs.length === 0 ? (
-                    <p className="p-6 text-xs text-slate-500">
+                    <p className="p-6 text-xs text-slate-500 dark:text-slate-400">
                       No CV uploaded yet. Upload your resume above to unlock one-click applications
                       and AI job match scoring.
                     </p>
                   ) : (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    <div className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                       {cvs.map((cv) => (
                         <div key={cv.id} className="space-y-2 p-4">
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
-                              <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                              <p className="truncate text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                 {cv.title}
                               </p>
-                              <p className="mt-0.5 text-[11px] text-slate-500">
+                              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                                 {cv.fileName} ·{' '}
                                 <span className="font-mono tabular-nums">
                                   {Math.max(1, Math.round(cv.fileSize / 1024))} KB
                                 </span>
                                 {cv.isPrimary && (
-                                  <span className="font-medium text-[#0F5C4D] dark:text-emerald-400">
+                                  <span className="font-medium text-[#2563EB] dark:text-[#60A5FA]">
                                     {' · '}Primary CV
                                   </span>
                                 )}
@@ -1019,7 +1063,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleSetPrimaryCv(cv.id)}
-                                className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                                className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2 py-1 font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
                               >
                                 <Star className="h-3 w-3" />
                                 Set Primary
@@ -1028,7 +1072,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDownloadCv(cv)}
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                              className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2 py-1 font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
                             >
                               <Download className="h-3 w-3" />
                               Download
@@ -1038,7 +1082,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                               onClick={() =>
                                 setPreviewCv((curr) => (curr?.id === cv.id ? null : cv))
                               }
-                              className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-1 font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300"
+                              className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2 py-1 font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
                             >
                               <FileText className="h-3 w-3" />
                               {previewCv?.id === cv.id ? 'Hide Text' : 'View Extract'}
@@ -1046,7 +1090,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                             <button
                               type="button"
                               onClick={() => handleDeleteCv(cv.id)}
-                              className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400"
+                              className="inline-flex items-center gap-1 rounded border border-red-200 px-2 py-1 font-medium text-red-700 hover:bg-red-50 dark:border-red-900 dark:text-red-400 dark:hover:bg-red-950/40"
                             >
                               <Trash2 className="h-3 w-3" />
                               Delete
@@ -1059,15 +1103,15 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                 </section>
 
                 {previewCv && (
-                  <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                    <div className="flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
-                      <h3 className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <section className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                    <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-2 dark:border-[#293548]">
+                      <h3 className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Extracted Text — {previewCv.title}
                       </h3>
                       <button
                         type="button"
                         onClick={() => setPreviewCv(null)}
-                        className="text-xs text-slate-500 hover:underline"
+                        className="text-xs text-slate-500 hover:underline dark:text-slate-400"
                       >
                         Close
                       </button>
@@ -1081,24 +1125,24 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
               {/* Right: Job Match Analyzer & Results */}
               <div className="space-y-4 lg:col-span-7">
-                <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
+                <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
                   <div className="flex flex-wrap items-center justify-between gap-3">
                     <div>
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Analyze CV Against a Job Vacancy
                       </h2>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
                         Measure skill alignment, identify missing evidence, and generate tailored CV
                         bullet points.
                       </p>
                     </div>
-                    <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                    <div className="flex items-center gap-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-1 dark:border-[#293548] dark:bg-[#0B1220]">
                       <button
                         type="button"
                         onClick={() => setMatchMode('vacancy')}
                         className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                           matchMode === 'vacancy'
-                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
+                            ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#151F30] dark:text-[#F1F5F9]'
                             : 'text-slate-600 dark:text-slate-300'
                         }`}
                       >
@@ -1109,7 +1153,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         onClick={() => setMatchMode('custom')}
                         className={`rounded-md px-2.5 py-1 text-xs font-medium ${
                           matchMode === 'custom'
-                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
+                            ? 'bg-white text-[#0F172A] shadow-xs dark:bg-[#151F30] dark:text-[#F1F5F9]'
                             : 'text-slate-600 dark:text-slate-300'
                         }`}
                       >
@@ -1128,7 +1172,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         onChange={(e) =>
                           setSelectedCvId(e.target.value ? Number(e.target.value) : '')
                         }
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="">Use Primary CV / Profile</option>
                         {cvs.map((c) => (
@@ -1150,7 +1194,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                           onChange={(e) =>
                             setSelectedJobId(e.target.value ? Number(e.target.value) : '')
                           }
-                          className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                         >
                           <option value="">Select a job vacancy...</option>
                           {openJobs.map((j) => (
@@ -1168,7 +1212,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                           value={customJobTitle}
                           onChange={(e) => setCustomJobTitle(e.target.value)}
                           placeholder="Target Role Title (e.g. Senior Systems Analyst)"
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                         />
                         <textarea
                           rows={4}
@@ -1176,7 +1220,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                           value={customJobDesc}
                           onChange={(e) => setCustomJobDesc(e.target.value)}
                           placeholder="Paste the job description and key requirements here..."
-                          className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                         />
                       </>
                     )}
@@ -1185,7 +1229,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                       <button
                         type="submit"
                         disabled={analyzingMatch}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-60"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD] disabled:opacity-60"
                       >
                         <Target className="h-3.5 w-3.5" />
                         {analyzingMatch ? 'Analyzing Match...' : 'Run Job Match Analysis'}
@@ -1195,11 +1239,11 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                 </section>
 
                 {activeAnalysis && (
-                  <section className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+                  <section className="space-y-4 rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4 dark:border-[#293548]">
                       <div>
-                        <p className="text-xs font-medium text-slate-500">Match Report</p>
-                        <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                        <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Match Report</p>
+                        <h3 className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9]">
                           {activeAnalysis.targetJobTitle}
                         </h3>
                         <p className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
@@ -1207,16 +1251,16 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         </p>
                       </div>
                       <div className="text-right">
-                        <p className="font-mono text-2xl font-bold text-[#0F5C4D] tabular-nums dark:text-emerald-400">
+                        <p className="font-mono text-2xl font-bold text-[#2563EB] tabular-nums dark:text-[#60A5FA]">
                           {activeAnalysis.matchScore}%
                         </p>
-                        <p className="text-[11px] text-slate-500">Alignment Score</p>
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Alignment Score</p>
                       </div>
                     </div>
 
-                    <div className="h-2 w-full overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
+                    <div className="h-2 w-full overflow-hidden rounded-full bg-[#F1F5F9] dark:bg-[#0B1220]">
                       <div
-                        className="h-full bg-[#0F5C4D] transition-all"
+                        className="h-full bg-[#2563EB] transition-all dark:bg-[#60A5FA]"
                         style={{ width: `${activeAnalysis.matchScore}%` }}
                       />
                     </div>
@@ -1227,20 +1271,20 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
                     <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
                       <div>
-                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                           Matched Strengths
                         </h4>
                         <ul className="mt-2 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
                           {(activeAnalysis.strengths || []).map((item, idx) => (
                             <li key={idx} className="flex items-start gap-1.5">
-                              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#0F5C4D] dark:text-emerald-400" />
+                              <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
                               <span>{item}</span>
                             </li>
                           ))}
                         </ul>
                       </div>
                       <div>
-                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                           Gaps &amp; Missing Evidence
                         </h4>
                         <ul className="mt-2 space-y-1.5 text-xs text-slate-700 dark:text-slate-300">
@@ -1255,15 +1299,15 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                     </div>
 
                     {(activeAnalysis.tailoredBullets || []).length > 0 && (
-                      <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      <div className="border-t border-[#E2E8F0] pt-4 dark:border-[#293548]">
+                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                           Tailored CV Bullets to Add
                         </h4>
                         <div className="mt-2 space-y-2">
                           {(activeAnalysis.tailoredBullets || []).map((bullet, idx) => (
                             <div
                               key={idx}
-                              className="flex items-start justify-between gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300"
+                              className="flex items-start justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-slate-700 dark:border-[#293548] dark:bg-[#0B1220] dark:text-slate-300"
                             >
                               <span>{bullet}</span>
                               <button
@@ -1274,10 +1318,10 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                                   window.setTimeout(() => setCopiedBulletIdx(null), 1500);
                                 }}
                                 aria-label="Copy tailored CV bullet"
-                                className="shrink-0 rounded p-1 text-slate-500 hover:bg-slate-200 dark:hover:bg-slate-800"
+                                className="shrink-0 rounded p-1 text-slate-500 hover:bg-slate-200 dark:hover:bg-[#1C293E]"
                               >
                                 {copiedBulletIdx === idx ? (
-                                  <Check className="h-3.5 w-3.5 text-[#0F5C4D]" />
+                                  <Check className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
                                 ) : (
                                   <Copy className="h-3.5 w-3.5" />
                                 )}
@@ -1289,8 +1333,8 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                     )}
 
                     {(activeAnalysis.recommendations || []).length > 0 && (
-                      <div className="border-t border-slate-200 pt-4 dark:border-slate-800">
-                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                      <div className="border-t border-[#E2E8F0] pt-4 dark:border-[#293548]">
+                        <h4 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                           Next Steps Before Applying
                         </h4>
                         <ul className="mt-2 space-y-1 text-xs text-slate-700 dark:text-slate-300">
@@ -1301,7 +1345,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                       </div>
                     )}
 
-                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+                    <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[#E2E8F0] pt-3 dark:border-[#293548]">
                       <button
                         type="button"
                         onClick={() => {
@@ -1311,7 +1355,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                             `Based on my recent CV match analysis for "${activeAnalysis.targetJobTitle}" (score ${activeAnalysis.matchScore}%), help me address the top gaps in my cover note and interview answers.`
                           );
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#0F5C4D] px-3 py-1.5 text-xs font-medium text-[#0F5C4D] hover:bg-emerald-50 dark:border-emerald-400 dark:text-emerald-400 dark:hover:bg-slate-800"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#2563EB] px-3 py-1.5 text-xs font-medium text-[#2563EB] hover:bg-blue-50 dark:border-[#60A5FA] dark:text-[#60A5FA] dark:hover:bg-[#60A5FA]/10"
                       >
                         <Compass className="h-3.5 w-3.5" />
                         Coach Me on These Gaps
@@ -1321,20 +1365,20 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                 )}
 
                 {analyses.length > 1 && (
-                  <section className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                  <section className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       Recent Job Match Reports
                     </h3>
-                    <div className="mt-2 divide-y divide-slate-200 dark:divide-slate-800">
+                    <div className="mt-2 divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                       {analyses.slice(0, 6).map((item) => (
                         <button
                           key={item.id}
                           type="button"
                           onClick={() => setActiveAnalysis(item)}
-                          className="flex w-full items-center justify-between gap-3 py-2 text-left text-xs hover:text-[#0F5C4D] dark:hover:text-emerald-400"
+                          className="flex w-full items-center justify-between gap-3 py-2 text-left text-xs hover:text-[#2563EB] dark:hover:text-[#60A5FA]"
                         >
                           <span className="truncate font-medium">{item.targetJobTitle}</span>
-                          <span className="font-mono tabular-nums text-slate-500">
+                          <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                             {item.matchScore}% · {new Date(item.createdAt).toLocaleDateString()}
                           </span>
                         </button>
@@ -1352,11 +1396,11 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
           {subTab === 'interviews' && (
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               <aside className="space-y-4 lg:col-span-4">
-                <section className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                <section className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                  <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                     Start Mock Interview
                   </h2>
-                  <p className="mt-1 text-xs text-slate-500">
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                     Practice realistic behavioral and technical questions tailored to your target
                     role and CV.
                   </p>
@@ -1370,7 +1414,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         value={interviewRole}
                         onChange={(e) => setInterviewRole(e.target.value)}
                         placeholder={activeJobObj?.title || 'e.g. Full-Stack Engineer'}
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                     </div>
                     <div>
@@ -1384,7 +1428,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                             e.target.value as 'entry' | 'mid' | 'senior' | 'executive'
                           )
                         }
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="entry">Entry</option>
                         <option value="mid">Mid</option>
@@ -1401,7 +1445,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                         onChange={(e) =>
                           setSelectedJobId(e.target.value ? Number(e.target.value) : '')
                         }
-                        className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="mt-1 w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="">None</option>
                         {openJobs.map((j) => (
@@ -1414,7 +1458,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                     <button
                       type="submit"
                       disabled={startingInterview}
-                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-60"
+                      className="inline-flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD] disabled:opacity-60"
                     >
                       <Briefcase className="h-3.5 w-3.5" />
                       {startingInterview ? 'Generating 5 Questions...' : 'Begin Practice Session'}
@@ -1422,16 +1466,18 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                   </form>
                 </section>
 
-                <section className="rounded-xl border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900">
-                  <div className="border-b border-slate-200 px-5 py-3 dark:border-slate-800">
-                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                <section className="rounded-xl border border-[#E2E8F0] bg-white dark:border-[#293548] dark:bg-[#151F30]">
+                  <div className="border-b border-[#E2E8F0] px-5 py-3 dark:border-[#293548]">
+                    <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       Practice Sessions
                     </h3>
                   </div>
                   {interviews.length === 0 ? (
-                    <p className="p-5 text-xs text-slate-500">No interview sessions yet.</p>
+                    <p className="p-5 text-xs text-slate-500 dark:text-slate-400">
+                      No interview sessions yet.
+                    </p>
                   ) : (
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    <div className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                       {interviews.map((sess) => (
                         <button
                           key={sess.id}
@@ -1439,14 +1485,14 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                           onClick={() => setActiveSessionId(sess.id)}
                           className={`block w-full px-5 py-3 text-left text-xs transition-colors ${
                             activeSessionId === sess.id
-                              ? 'bg-emerald-50/70 dark:bg-slate-800/70'
-                              : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                              ? 'bg-blue-50/70 dark:bg-[#60A5FA]/15'
+                              : 'hover:bg-[#F8FAFC] dark:hover:bg-[#1C293E]'
                           }`}
                         >
-                          <p className="font-semibold text-slate-900 dark:text-white">
+                          <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                             {sess.targetRole}
                           </p>
-                          <p className="mt-0.5 text-[11px] capitalize text-slate-500">
+                          <p className="mt-0.5 text-[11px] capitalize text-slate-500 dark:text-slate-400">
                             {sess.experienceLevel} · {sess.status} ·{' '}
                             <span className="font-mono tabular-nums">
                               {sess.questions.filter((q) => Boolean(q.answer)).length}/
@@ -1462,64 +1508,64 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
 
               <section className="space-y-4 lg:col-span-8">
                 {!activeSession ? (
-                  <div className="rounded-xl border border-slate-200 bg-white p-10 text-center dark:border-slate-800 dark:bg-slate-900">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-10 text-center dark:border-[#293548] dark:bg-[#151F30]">
                     <Mic className="mx-auto h-7 w-7 text-slate-400" />
-                    <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">
+                    <h3 className="mt-3 text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                       No Mock Interview Selected
                     </h3>
-                    <p className="mt-1 text-xs text-slate-500">
+                    <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
                       Start a practice session on the left to generate custom interview questions
                       and receive structured AI coaching on every answer.
                     </p>
                   </div>
                 ) : (
-                  <div className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <div className="space-y-4 rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#293548]">
                       <div>
-                        <h2 className="text-base font-bold text-slate-900 dark:text-white">
+                        <h2 className="text-base font-bold text-[#0F172A] dark:text-[#F1F5F9]">
                           {activeSession.targetRole}
                         </h2>
-                        <p className="text-xs capitalize text-slate-500">
+                        <p className="text-xs capitalize text-slate-500 dark:text-slate-400">
                           {activeSession.experienceLevel} level · {activeSession.status}
                         </p>
                       </div>
-                      <span className="font-mono text-xs text-slate-500 tabular-nums">
+                      <span className="font-mono text-xs text-slate-500 tabular-nums dark:text-slate-400">
                         {activeSession.questions.filter((q) => Boolean(q.answer)).length}/
                         {activeSession.questions.length} evaluated
                       </span>
                     </div>
 
                     {activeSession.overallFeedback && (
-                      <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-200">
+                      <div className="rounded-lg border border-blue-200 bg-blue-50 p-3 text-xs text-[#0F172A] dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9]">
                         {activeSession.overallFeedback}
                       </div>
                     )}
 
-                    <div className="divide-y divide-slate-200 dark:divide-slate-800">
+                    <div className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                       {activeSession.questions.map((q, idx) => (
                         <div key={q.id} className="space-y-3 py-4 first:pt-1 last:pb-0">
                           <div className="flex items-start justify-between gap-2">
                             <div>
-                              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#0F5C4D] dark:text-emerald-400">
+                              <p className="text-[11px] font-semibold uppercase tracking-wide text-[#2563EB] dark:text-[#60A5FA]">
                                 Q{idx + 1} · {q.category}
                               </p>
-                              <p className="mt-1 text-sm font-medium text-slate-900 dark:text-white">
+                              <p className="mt-1 text-sm font-medium text-[#0F172A] dark:text-[#F1F5F9]">
                                 {q.question}
                               </p>
                             </div>
                             {typeof q.score === 'number' && (
-                              <span className="shrink-0 font-mono text-xs font-bold text-[#0F5C4D] tabular-nums dark:text-emerald-400">
+                              <span className="shrink-0 font-mono text-xs font-bold text-[#2563EB] tabular-nums dark:text-[#60A5FA]">
                                 {q.score}/10
                               </span>
                             )}
                           </div>
 
                           {q.evaluation ? (
-                            <div className="space-y-2.5 rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
+                            <div className="space-y-2.5 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs dark:border-[#293548] dark:bg-[#0B1220]">
                               <p className="text-slate-600 dark:text-slate-400">
                                 <strong>Your Answer:</strong> {q.answer}
                               </p>
-                              <p className="text-slate-800 dark:text-slate-200">
+                              <p className="text-[#0F172A] dark:text-[#F1F5F9]">
                                 <strong>AI Feedback:</strong> {q.evaluation}
                               </p>
                               {q.improvements && q.improvements.length > 0 && (
@@ -1531,11 +1577,11 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                               )}
 
                               {q.followUpQuestion && (
-                                <div className="mt-2 border-t border-slate-200 pt-2.5 dark:border-slate-800">
+                                <div className="mt-2 border-t border-[#E2E8F0] pt-2.5 dark:border-[#293548]">
                                   <p className="text-[11px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-400">
                                     Follow-Up Probe
                                   </p>
-                                  <p className="mt-1 font-medium text-slate-900 dark:text-white">
+                                  <p className="mt-1 font-medium text-[#0F172A] dark:text-[#F1F5F9]">
                                     {q.followUpQuestion}
                                   </p>
                                   {q.followUpFeedback ? (
@@ -1559,7 +1605,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                                           }))
                                         }
                                         placeholder="Respond to the interviewer's follow-up probe with specific metrics or actions..."
-                                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                                        className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                       />
                                       <div className="flex justify-end">
                                         <button
@@ -1568,7 +1614,7 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                                           onClick={() =>
                                             handleEvaluateFollowUp(activeSession.id, q.id)
                                           }
-                                          className="rounded-lg bg-[#0F5C4D] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-60"
+                                          className="rounded-lg bg-[#2563EB] px-3 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD] disabled:opacity-60"
                                         >
                                           {evaluatingFollowUpId === q.id
                                             ? 'Evaluating Follow-Up...'
@@ -1589,14 +1635,14 @@ export const CareerCoachView: React.FC<CareerCoachViewProps> = ({
                                   setAnswerDrafts((prev) => ({ ...prev, [q.id]: e.target.value }))
                                 }
                                 placeholder="Structure your answer using Situation, Task, Action, and measurable Result..."
-                                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                               />
                               <div className="flex justify-end">
                                 <button
                                   type="button"
                                   disabled={evaluatingQuestionId === q.id}
                                   onClick={() => handleEvaluateAnswer(activeSession.id, q.id)}
-                                  className="rounded-lg bg-[#0F5C4D] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-60"
+                                  className="rounded-lg bg-[#2563EB] px-3.5 py-1.5 text-xs font-medium text-white hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD] disabled:opacity-60"
                                 >
                                   {evaluatingQuestionId === q.id
                                     ? 'Evaluating Answer...'

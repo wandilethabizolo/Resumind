@@ -1,289 +1,313 @@
 import { Router } from 'express';
-import { and, desc, eq, ilike, inArray, ne, or } from 'drizzle-orm';
+import { and, desc, eq, ilike, ne, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, runQuery } from '../../db/index.ts';
+import { db, getDatabaseConnectionInfo } from '../../db/index.ts';
 import {
-  auditEvents,
   blocks,
   connections,
-  conversationMembers,
   follows,
   jobs,
   organizations,
   posts,
   profiles,
+  trendingKeywords,
   users,
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
-import { getClientIp, recordAuditEvent } from '../services/audit.ts';
-import { emitToUser } from '../socket.ts';
 
 const router = Router();
 
-const isValidImageValue = (val: string) => {
-  if (!val) return true;
-  if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(val)) {
-    return val.length <= 1_600_000;
+function isPostgresActive(): boolean {
+  return getDatabaseConnectionInfo().mode === 'database_url';
+}
+
+async function getBlockedPeerIdSet(userId: number): Promise<Set<number>> {
+  const rows = await db
+    .select({ blockerId: blocks.blockerId, blockedId: blocks.blockedId })
+    .from(blocks)
+    .where(or(eq(blocks.blockerId, userId), eq(blocks.blockedId, userId)));
+  const set = new Set<number>();
+  for (const r of rows) {
+    set.add(r.blockerId === userId ? r.blockedId : r.blockerId);
   }
-  if (/^https?:\/\/\S+$/i.test(val)) {
-    return val.length <= 600;
-  }
-  return false;
-};
-
-const experienceSchema = z.object({
-  id: z.string().min(1),
-  title: z.string().min(1).max(160),
-  company: z.string().min(1).max(160),
-  location: z.string().max(120).default(''),
-  startDate: z.string().max(40).default(''),
-  endDate: z.string().max(40).default(''),
-  current: z.boolean().default(false),
-  description: z.string().max(2000).default(''),
-});
-
-const educationSchema = z.object({
-  id: z.string().min(1),
-  institution: z.string().min(1).max(180),
-  degree: z.string().max(120).default(''),
-  field: z.string().max(160).default(''),
-  startYear: z.string().max(10).default(''),
-  endYear: z.string().max(10).default(''),
-  description: z.string().max(1500).default(''),
-});
-
-const certificateSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1).max(180),
-  issuer: z.string().max(160).default(''),
-  issueDate: z.string().max(40).default(''),
-  credentialUrl: z.string().max(400).optional(),
-});
-
-const projectSchema = z.object({
-  id: z.string().min(1),
-  name: z.string().min(1).max(160),
-  role: z.string().max(120).default(''),
-  summary: z.string().max(1500).default(''),
-  url: z.string().max(400).optional(),
-});
-
-const updateProfileSchema = z.object({
-  fullName: z.string().min(2).max(120).optional(),
-  headline: z.string().max(220).optional(),
-  about: z.string().max(4000).optional(),
-  location: z.string().max(120).optional(),
-  country: z.string().max(120).optional(),
-  currentPosition: z.string().max(180).optional(),
-  avatarUrl: z
-    .string()
-    .refine(isValidImageValue, { message: 'Invalid avatar image format or size' })
-    .optional(),
-  coverUrl: z
-    .string()
-    .refine(isValidImageValue, { message: 'Invalid cover image format or size' })
-    .optional(),
-  website: z.string().max(400).optional(),
-  linkedinUrl: z.string().max(400).optional(),
-  githubUrl: z.string().max(400).optional(),
-  visibility: z.enum(['public', 'connections', 'private']).optional(),
-  showEmail: z.boolean().optional(),
-  openToWork: z.boolean().optional(),
-  readReceiptsEnabled: z.boolean().optional(),
-  experiences: z.array(experienceSchema).max(30).optional(),
-  education: z.array(educationSchema).max(20).optional(),
-  skills: z.array(z.string().min(1).max(60)).max(50).optional(),
-  certificates: z.array(certificateSchema).max(30).optional(),
-  projects: z.array(projectSchema).max(30).optional(),
-  achievements: z.array(z.string().min(1).max(300)).max(30).optional(),
-  languages: z.array(z.string().min(1).max(60)).max(20).optional(),
-});
+  return set;
+}
 
 router.get('/', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const country = typeof req.query.country === 'string' ? req.query.country.trim() : '';
-    const openToWork = req.query.openToWork === 'true';
-
-    let blockedIds: number[] = [];
-    if (req.dbUser) {
-      const bRows = await runQuery('profiles.blocks', () =>
-        db
-          .select()
-          .from(blocks)
-          .where(or(eq(blocks.blockerId, req.dbUser!.id), eq(blocks.blockedId, req.dbUser!.id)))
-      );
-      blockedIds = bRows.map((b) =>
-        b.blockerId === req.dbUser!.id ? b.blockedId : b.blockerId
-      );
-    }
-
-    const rows = await runQuery('profiles.search', () =>
-      db
-        .select({
-          user: {
-            id: users.id,
-            fullName: users.fullName,
-            email: users.email,
-            status: users.status,
-          },
-          profile: profiles,
-        })
-        .from(users)
-        .innerJoin(profiles, eq(profiles.userId, users.id))
-        .where(
-          and(
-            eq(users.status, 'active'),
-            ne(profiles.visibility, 'private'),
-            country ? eq(profiles.country, country) : undefined,
-            openToWork ? eq(profiles.openToWork, true) : undefined,
-            q
-              ? or(
-                  ilike(users.fullName, `%${q}%`),
-                  ilike(profiles.headline, `%${q}%`),
-                  ilike(profiles.location, `%${q}%`),
-                  ilike(profiles.currentPosition, `%${q}%`)
-                )
-              : undefined
-          )
-        )
-        .limit(40)
-    );
-
-    const results = rows
-      .filter((r) => !blockedIds.includes(r.user.id))
-      .map((r) => ({
-        userId: r.user.id,
-        fullName: r.user.fullName,
-        email: r.profile.showEmail ? r.user.email : undefined,
-        headline: r.profile.headline,
-        location: r.profile.location,
-        country: r.profile.country,
-        currentPosition: r.profile.currentPosition,
-        avatarUrl: r.profile.avatarUrl,
-        openToWork: r.profile.openToWork,
-        skills: r.profile.skills,
-      }));
-
-    res.json({ profiles: results });
-  } catch {
-    res.status(500).json({ error: 'Failed to search profiles' });
+  if (!isPostgresActive()) {
+    return res.json({ profiles: [] });
   }
+
+  const qStr = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const country = typeof req.query.country === 'string' ? req.query.country.trim() : '';
+  const openToWork = req.query.openToWork === 'true';
+
+  const [blockedIds, rows] = await Promise.all([
+    getBlockedPeerIdSet(req.dbUser!.id),
+    db
+      .select({
+        profile: profiles,
+        user: {
+          id: users.id,
+          fullName: users.fullName,
+          email: users.email,
+          status: users.status,
+        },
+      })
+      .from(profiles)
+      .innerJoin(users, eq(users.id, profiles.userId))
+      .where(
+        and(
+          eq(profiles.visibility, 'public'),
+          eq(users.status, 'active'),
+          country ? eq(profiles.country, country) : sql`true`,
+          openToWork ? eq(profiles.openToWork, true) : sql`true`,
+          qStr
+            ? or(
+                ilike(users.fullName, `%${qStr}%`),
+                ilike(profiles.headline, `%${qStr}%`),
+                ilike(profiles.location, `%${qStr}%`),
+                ilike(profiles.currentPosition, `%${qStr}%`),
+                sql`${profiles.skills}::text ilike ${`%${qStr}%`}`
+              )
+            : sql`true`
+        )
+      )
+      .limit(60),
+  ]);
+
+  const filtered = rows
+    .filter((r) => !blockedIds.has(r.user.id))
+    .slice(0, 40)
+    .map((r) => ({
+      userId: r.user.id,
+      fullName: r.user.fullName,
+      email: r.profile.showEmail ? r.profile.contactEmail || r.user.email : '',
+      headline: r.profile.headline,
+      location: r.profile.location,
+      country: r.profile.country,
+      currentPosition: r.profile.currentPosition,
+      avatarUrl: r.profile.avatarUrl,
+      openToWork: r.profile.openToWork,
+      skills: r.profile.skills || [],
+    }));
+
+  res.json({ profiles: filtered });
 });
 
 router.get('/trending', requireAuth, async (_req: AuthRequest, res) => {
-  try {
-    const [searchEvents, recentPosts, activeJobs, activeOrgs, memberSkills] = await Promise.all([
-      runQuery('profiles.trending.searches', () =>
-        db
-          .select({ metadata: auditEvents.metadata })
-          .from(auditEvents)
-          .where(eq(auditEvents.action, 'search.query'))
-          .orderBy(desc(auditEvents.createdAt))
-          .limit(300)
-      ),
-      runQuery('profiles.trending.posts', () =>
-        db
-          .select({ topic: posts.topic })
-          .from(posts)
-          .where(eq(posts.moderationStatus, 'approved'))
-          .orderBy(desc(posts.createdAt))
-          .limit(100)
-      ),
-      runQuery('profiles.trending.jobs', () =>
-        db
-          .select({ title: jobs.title })
-          .from(jobs)
-          .where(eq(jobs.status, 'published'))
-          .orderBy(desc(jobs.createdAt))
-          .limit(50)
-      ),
-      runQuery('profiles.trending.orgs', () =>
-        db
-          .select({ industry: organizations.industry })
-          .from(organizations)
-          .where(eq(organizations.status, 'active'))
-          .limit(50)
-      ),
-      runQuery('profiles.trending.skills', () =>
-        db
-          .select({ skills: profiles.skills })
-          .from(profiles)
-          .where(ne(profiles.visibility, 'private'))
-          .limit(80)
-      ),
-    ]);
-
-    const tally = new Map<string, { keyword: string; count: number; score: number; category: string }>();
-
-    const addKeyword = (raw: string, weight: number, category: string) => {
-      const cleaned = raw.trim();
-      if (cleaned.length < 2 || cleaned.length > 60) return;
-      const key = cleaned.toLowerCase();
-      const existing = tally.get(key);
-      if (existing) {
-        existing.score += weight;
-        if (category === 'Searched') {
-          existing.count += 1;
-          existing.category = 'Searched';
-        }
-      } else {
-        tally.set(key, {
-          keyword: cleaned,
-          count: category === 'Searched' ? 1 : 0,
-          score: weight,
-          category,
-        });
-      }
-    };
-
-    for (const ev of searchEvents) {
-      const q = typeof ev.metadata?.query === 'string' ? ev.metadata.query : '';
-      if (q) addKeyword(q, 3, 'Searched');
-    }
-    for (const p of recentPosts) {
-      if (p.topic && p.topic.toLowerCase() !== 'general') addKeyword(p.topic, 1.5, 'Topic');
-    }
-    for (const j of activeJobs) {
-      addKeyword(j.title, 1.5, 'Job');
-    }
-    for (const o of activeOrgs) {
-      addKeyword(o.industry, 1.2, 'Industry');
-    }
-    for (const m of memberSkills) {
-      for (const s of m.skills || []) {
-        addKeyword(s, 1, 'Skill');
-      }
-    }
-
-    const keywords = Array.from(tally.values())
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 8)
-      .map(({ keyword, count, category }) => ({ keyword, count, category }));
-
-    res.json({ keywords });
-  } catch {
-    res.status(500).json({ error: 'Failed to load trending keywords' });
+  if (!isPostgresActive()) {
+    return res.json({ keywords: [] });
   }
+
+  const [kwRows, postRows, jobRows, orgRows, profRows] = await Promise.all([
+    db
+      .select()
+      .from(trendingKeywords)
+      .orderBy(desc(trendingKeywords.count))
+      .limit(60)
+      .catch(() => []),
+    db
+      .select({ topic: posts.topic })
+      .from(posts)
+      .where(eq(posts.moderationStatus, 'approved'))
+      .orderBy(desc(posts.createdAt))
+      .limit(60)
+      .catch(() => []),
+    db
+      .select({ title: jobs.title })
+      .from(jobs)
+      .where(eq(jobs.status, 'published'))
+      .orderBy(desc(jobs.createdAt))
+      .limit(40)
+      .catch(() => []),
+    db
+      .select({ industry: organizations.industry })
+      .from(organizations)
+      .where(eq(organizations.status, 'active'))
+      .limit(40)
+      .catch(() => []),
+    db
+      .select({ skills: profiles.skills })
+      .from(profiles)
+      .where(eq(profiles.visibility, 'public'))
+      .limit(40)
+      .catch(() => []),
+  ]);
+
+  const tally = new Map<string, { keyword: string; count: number; score: number; category: string }>();
+  const addKw = (raw: string, weight: number, category: string, explicitCount = 0) => {
+    const cleaned = raw.trim();
+    if (cleaned.length < 2 || cleaned.length > 60) return;
+    const key = cleaned.toLowerCase();
+    const ex = tally.get(key);
+    if (ex) {
+      ex.score += weight;
+      if (category === 'Searched') {
+        ex.count += explicitCount || 1;
+        ex.category = 'Searched';
+      }
+    } else {
+      tally.set(key, {
+        keyword: cleaned,
+        count: category === 'Searched' ? explicitCount || 1 : 0,
+        score: weight,
+        category,
+      });
+    }
+  };
+
+  kwRows.forEach((k) => addKw(k.keyword, k.count * 3, k.category || 'Searched', k.count));
+  postRows.forEach((p) => {
+    if (p.topic && p.topic.toLowerCase() !== 'general') addKw(p.topic, 1.5, 'Topic');
+  });
+  jobRows.forEach((j) => addKw(j.title, 1.5, 'Job'));
+  orgRows.forEach((o) => addKw(o.industry, 1.2, 'Industry'));
+  profRows.forEach((p) => {
+    (p.skills || []).forEach((s) => addKw(String(s), 1, 'Skill'));
+  });
+
+  const keywords = Array.from(tally.values())
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8)
+    .map(({ keyword, count, category }) => ({ keyword, count, category }));
+
+  res.json({ keywords });
 });
 
 router.post('/trending', requireAuth, async (req: AuthRequest, res) => {
-  const parsed = z
-    .object({ query: z.string().trim().min(2).max(80) })
-    .safeParse(req.body);
+  const parsed = z.object({ query: z.string().trim().min(2).max(80) }).safeParse(req.body);
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid search query' });
   }
 
-  await recordAuditEvent({
-    actorId: req.dbUser!.id,
-    action: 'search.query',
-    targetType: 'search',
-    metadata: { query: parsed.data.query },
-    ipAddress: getClientIp(req),
-  });
+  if (isPostgresActive()) {
+    const kw = parsed.data.query.trim();
+    const existing = await db
+      .select()
+      .from(trendingKeywords)
+      .where(and(sql`lower(${trendingKeywords.keyword}) = lower(${kw})`, eq(trendingKeywords.category, 'Searched')))
+      .limit(1)
+      .then((r) => r[0]);
+
+    if (existing) {
+      await db
+        .update(trendingKeywords)
+        .set({ count: existing.count + 1, updatedAt: new Date() })
+        .where(eq(trendingKeywords.id, existing.id));
+    } else {
+      await db
+        .insert(trendingKeywords)
+        .values({ keyword: kw, category: 'Searched', count: 1 })
+        .onConflictDoNothing();
+    }
+  }
 
   res.status(201).json({ recorded: true });
+});
+
+router.put('/me', requireAuth, async (req: AuthRequest, res) => {
+  if (!isPostgresActive()) {
+    return res.json({ profile: null, fullName: req.dbUser!.fullName });
+  }
+
+  const schema = z.object({
+    fullName: z.string().trim().min(2).max(120).optional(),
+    headline: z.string().max(220).optional(),
+    about: z.string().max(4000).optional(),
+    location: z.string().max(120).optional(),
+    country: z.string().max(80).optional(),
+    currentPosition: z.string().max(160).optional(),
+    avatarUrl: z.string().max(250000).optional(),
+    coverUrl: z.string().max(350000).optional(),
+    website: z.string().max(300).optional(),
+    linkedinUrl: z.string().max(300).optional(),
+    githubUrl: z.string().max(300).optional(),
+    visibility: z.enum(['public', 'connections', 'private']).optional(),
+    showEmail: z.boolean().optional(),
+    openToWork: z.boolean().optional(),
+    readReceiptsEnabled: z.boolean().optional(),
+    experiences: z.array(z.any()).max(40).optional(),
+    education: z.array(z.any()).max(20).optional(),
+    skills: z.array(z.string()).max(50).optional(),
+    certificates: z.array(z.any()).max(30).optional(),
+    projects: z.array(z.any()).max(30).optional(),
+    achievements: z.array(z.string()).max(30).optional(),
+    languages: z.array(z.string()).max(20).optional(),
+  });
+
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid profile update payload' });
+  }
+
+  const dbUser = req.dbUser!;
+  const body = parsed.data;
+  const nextFullName = body.fullName || dbUser.fullName;
+
+  if (body.fullName && body.fullName !== dbUser.fullName) {
+    await db
+      .update(users)
+      .set({ fullName: nextFullName, updatedAt: new Date() })
+      .where(eq(users.id, dbUser.id));
+  }
+
+  const existing = await db
+    .select()
+    .from(profiles)
+    .where(eq(profiles.userId, dbUser.id))
+    .limit(1)
+    .then((r) => r[0]);
+
+  const nextShowEmail = body.showEmail ?? existing?.showEmail ?? false;
+  const values = {
+    headline: body.headline ?? existing?.headline ?? 'Professional on ResuMind',
+    about: body.about ?? existing?.about ?? '',
+    location: body.location ?? existing?.location ?? 'Mbabane',
+    country: body.country ?? existing?.country ?? 'Eswatini',
+    currentPosition: body.currentPosition ?? existing?.currentPosition ?? '',
+    avatarUrl: body.avatarUrl ?? existing?.avatarUrl ?? '',
+    coverUrl: body.coverUrl ?? existing?.coverUrl ?? '',
+    website: body.website ?? existing?.website ?? '',
+    linkedinUrl: body.linkedinUrl ?? existing?.linkedinUrl ?? '',
+    githubUrl: body.githubUrl ?? existing?.githubUrl ?? '',
+    visibility: body.visibility ?? (existing?.visibility as 'public' | 'connections' | 'private') ?? 'public',
+    showEmail: nextShowEmail,
+    contactEmail: nextShowEmail ? dbUser.email : '',
+    openToWork: body.openToWork ?? existing?.openToWork ?? true,
+    readReceiptsEnabled: body.readReceiptsEnabled ?? existing?.readReceiptsEnabled ?? true,
+    experiences: body.experiences ?? existing?.experiences ?? [],
+    education: body.education ?? existing?.education ?? [],
+    skills: body.skills ?? existing?.skills ?? [],
+    certificates: body.certificates ?? existing?.certificates ?? [],
+    projects: body.projects ?? existing?.projects ?? [],
+    achievements: body.achievements ?? existing?.achievements ?? [],
+    languages: body.languages ?? existing?.languages ?? [],
+    updatedAt: new Date(),
+  };
+
+  let savedProfile;
+  if (existing) {
+    [savedProfile] = await db
+      .update(profiles)
+      .set(values)
+      .where(eq(profiles.userId, dbUser.id))
+      .returning();
+  } else {
+    [savedProfile] = await db
+      .insert(profiles)
+      .values({ userId: dbUser.id, ...values })
+      .returning();
+  }
+
+  res.json({
+    profile: {
+      ...savedProfile,
+      fullName: nextFullName,
+      email: savedProfile.showEmail ? savedProfile.contactEmail || dbUser.email : '',
+    },
+    fullName: nextFullName,
+  });
 });
 
 router.get('/:id', requireAuth, async (req: AuthRequest, res) => {
@@ -291,189 +315,99 @@ router.get('/:id', requireAuth, async (req: AuthRequest, res) => {
   if (!Number.isInteger(targetUserId) || targetUserId <= 0) {
     return res.status(400).json({ error: 'Invalid profile user ID' });
   }
+  if (!isPostgresActive()) {
+    return res.status(404).json({ error: 'Profile not found' });
+  }
 
-  const viewerId = req.dbUser?.id;
-  const isSelf = viewerId === targetUserId;
-  const isStaff = req.dbUser && ['admin', 'superadmin', 'moderator'].includes(req.dbUser.role);
+  const viewerId = req.dbUser!.id;
+  const isSelf = targetUserId === viewerId;
+  const isStaff = ['moderator', 'admin', 'superadmin'].includes(req.dbUser!.role);
 
-  if (viewerId && !isSelf) {
-    const blocked = await runQuery('profiles.checkBlock', () =>
-      db
-        .select()
-        .from(blocks)
-        .where(
-          or(
-            and(eq(blocks.blockerId, viewerId), eq(blocks.blockedId, targetUserId)),
-            and(eq(blocks.blockerId, targetUserId), eq(blocks.blockedId, viewerId))
-          )
-        )
-        .limit(1)
-    );
-    if (blocked[0]) {
+  if (!isSelf) {
+    const blockedIds = await getBlockedPeerIdSet(viewerId);
+    if (blockedIds.has(targetUserId)) {
       return res.status(404).json({ error: 'Profile not found' });
     }
   }
 
-  const rows = await runQuery('profiles.getOne', () =>
-    db
-      .select({ user: users, profile: profiles })
-      .from(users)
-      .innerJoin(profiles, eq(profiles.userId, users.id))
-      .where(eq(users.id, targetUserId))
-      .limit(1)
-  );
-  if (!rows[0] || (rows[0].user.status === 'suspended' && !isStaff)) {
+  const row = await db
+    .select({
+      profile: profiles,
+      user: {
+        id: users.id,
+        fullName: users.fullName,
+        email: users.email,
+        status: users.status,
+      },
+    })
+    .from(profiles)
+    .innerJoin(users, eq(users.id, profiles.userId))
+    .where(eq(profiles.userId, targetUserId))
+    .limit(1)
+    .then((r) => r[0]);
+
+  if (!row || (row.user.status !== 'active' && !isStaff)) {
     return res.status(404).json({ error: 'Profile not found' });
   }
 
-  const { user, profile } = rows[0];
-
-  const [connList, relationRows, followRows] = await Promise.all([
-    runQuery('profiles.connCount', () =>
-      db
-        .select({ id: connections.id })
-        .from(connections)
-        .where(
-          and(
-            eq(connections.status, 'accepted'),
-            or(eq(connections.requesterId, targetUserId), eq(connections.recipientId, targetUserId))
-          )
-        )
-    ),
-    viewerId && !isSelf
-      ? runQuery('profiles.checkRelation', () =>
-          db
-            .select()
-            .from(connections)
-            .where(
-              or(
-                and(eq(connections.requesterId, viewerId), eq(connections.recipientId, targetUserId)),
-                and(eq(connections.requesterId, targetUserId), eq(connections.recipientId, viewerId))
-              )
-            )
-            .limit(1)
-        )
-      : Promise.resolve([]),
-    viewerId && !isSelf
-      ? runQuery('profiles.checkFollow', () =>
-          db
-            .select()
-            .from(follows)
-            .where(and(eq(follows.followerId, viewerId), eq(follows.followingId, targetUserId)))
-            .limit(1)
-        )
-      : Promise.resolve([]),
+  const [connRows, followRow] = await Promise.all([
+    db
+      .select()
+      .from(connections)
+      .where(or(eq(connections.requesterId, targetUserId), eq(connections.recipientId, targetUserId))),
+    !isSelf
+      ? db
+          .select({ id: follows.id })
+          .from(follows)
+          .where(and(eq(follows.followerId, viewerId), eq(follows.followingId, targetUserId)))
+          .limit(1)
+          .then((r) => r[0])
+      : Promise.resolve(undefined),
   ]);
 
-  const rel = relationRows[0];
+  let connectionsCount = 0;
   let connectionStatus: 'none' | 'pending_sent' | 'pending_received' | 'connected' = 'none';
-  if (rel?.status === 'accepted') {
-    connectionStatus = 'connected';
-  } else if (rel?.status === 'pending') {
-    connectionStatus = rel.requesterId === viewerId ? 'pending_sent' : 'pending_received';
-  }
+  let connectionId: number | null = null;
 
-  if (profile.visibility === 'private' && !isSelf && !isStaff) {
-    return res.status(403).json({ error: 'This profile is set to private' });
-  }
-
-  if (profile.visibility === 'connections' && !isSelf && !isStaff && connectionStatus !== 'connected') {
-    return res.status(403).json({
-      error: 'Profile is visible to connections only',
-      meta: {
-        isSelf: false,
-        connectionsCount: connList.length,
-        connectionStatus,
-        connectionId: rel?.id ?? null,
-        isFollowing: Boolean(followRows[0]),
-      },
-    });
-  }
-
-  const { readReceiptsEnabled: _privateReadReceipts, ...publicProfile } = profile;
-
-  res.json({
-    profile: {
-      ...(isSelf || isStaff ? profile : publicProfile),
-      fullName: user.fullName,
-      email: isSelf || isStaff || profile.showEmail ? user.email : undefined,
-    },
-    meta: {
-      isSelf,
-      connectionsCount: connList.length,
-      connectionStatus,
-      connectionId: rel?.id ?? null,
-      isFollowing: Boolean(followRows[0]),
-    },
-  });
-});
-
-router.put('/me', requireAuth, async (req: AuthRequest, res) => {
-  const parsed = updateProfileSchema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid profile data', details: parsed.error.flatten() });
-  }
-
-  const userId = req.dbUser!.id;
-  const { fullName, ...profileFields } = parsed.data;
-
-  if (fullName) {
-    await runQuery('profiles.updateUserName', () =>
-      db
-        .update(users)
-        .set({ fullName, updatedAt: new Date() })
-        .where(eq(users.id, userId))
-    );
-  }
-
-  const updated = await runQuery('profiles.updateMe', () =>
-    db
-      .update(profiles)
-      .set({ ...profileFields, updatedAt: new Date() })
-      .where(eq(profiles.userId, userId))
-      .returning()
-  );
-
-  if (typeof profileFields.readReceiptsEnabled === 'boolean') {
-    try {
-      const myConvs = await runQuery('profiles.readReceiptConvs', () =>
-        db
-          .select({ conversationId: conversationMembers.conversationId })
-          .from(conversationMembers)
-          .where(eq(conversationMembers.userId, userId))
-      );
-      if (myConvs.length > 0) {
-        const peers = await runQuery('profiles.readReceiptPeers', () =>
-          db
-            .select({
-              conversationId: conversationMembers.conversationId,
-              userId: conversationMembers.userId,
-            })
-            .from(conversationMembers)
-            .where(
-              and(
-                inArray(
-                  conversationMembers.conversationId,
-                  myConvs.map((c) => c.conversationId)
-                ),
-                ne(conversationMembers.userId, userId)
-              )
-            )
-        );
-        for (const p of peers) {
-          emitToUser(p.userId, 'conversation:read_receipt_setting', {
-            conversationId: p.conversationId,
-            userId,
-            readReceiptsEnabled: profileFields.readReceiptsEnabled,
-          });
-        }
+  for (const c of connRows) {
+    if (c.status === 'accepted') connectionsCount += 1;
+    if (!isSelf && (c.requesterId === viewerId || c.recipientId === viewerId)) {
+      if (c.status === 'accepted') {
+        connectionStatus = 'connected';
+        connectionId = c.id;
+      } else if (c.status === 'pending') {
+        connectionStatus = c.requesterId === viewerId ? 'pending_sent' : 'pending_received';
+        connectionId = c.id;
       }
-    } catch {
-      // ignore socket broadcast error
     }
   }
 
-  res.json({ profile: updated[0], fullName: fullName ?? req.dbUser!.fullName });
+  if (row.profile.visibility === 'private' && !isSelf && !isStaff) {
+    return res.status(403).json({ error: 'This profile is set to private' });
+  }
+  if (
+    row.profile.visibility === 'connections' &&
+    !isSelf &&
+    !isStaff &&
+    connectionStatus !== 'connected'
+  ) {
+    return res.status(403).json({ error: 'Profile is visible to connections only' });
+  }
+
+  res.json({
+    profile: {
+      ...row.profile,
+      fullName: row.user.fullName,
+      email: isSelf || row.profile.showEmail ? row.profile.contactEmail || row.user.email : '',
+    },
+    meta: {
+      isSelf,
+      connectionsCount,
+      connectionStatus,
+      connectionId,
+      isFollowing: Boolean(followRow),
+    },
+  });
 });
 
 export default router;

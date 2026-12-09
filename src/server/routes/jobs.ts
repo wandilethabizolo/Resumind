@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { and, desc, eq, gte, ilike, inArray, or } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, runQuery } from '../../db/index.ts';
+import { db, getDatabaseConnectionInfo } from '../../db/index.ts';
 import {
   applicationHistory,
   cvDocuments,
@@ -11,406 +11,498 @@ import {
   organizationMembers,
   organizations,
   savedJobs,
-  users,
 } from '../../db/schema.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
 import { createNotification } from '../services/notifications.ts';
-import {
-  buildInterviewIcs,
-  dispatchOutboundEmailNotification,
-} from '../services/notificationsDispatch.ts';
+import { buildInterviewIcs } from '../services/notificationsDispatch.ts';
+import { copyCvSnapshotObject } from '../services/supabaseStorage.ts';
 
 const router = Router();
 
+function isPostgresActive(): boolean {
+  return getDatabaseConnectionInfo().mode === 'database_url';
+}
+
 router.get('/', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const country = typeof req.query.country === 'string' ? req.query.country.trim() : '';
-    const location = typeof req.query.location === 'string' ? req.query.location.trim() : '';
-    const workArrangement =
-      typeof req.query.workArrangement === 'string' ? req.query.workArrangement.trim() : '';
-    const employmentType =
-      typeof req.query.employmentType === 'string' ? req.query.employmentType.trim() : '';
-    const experienceLevel =
-      typeof req.query.experienceLevel === 'string' ? req.query.experienceLevel.trim() : '';
-    const verifiedOnly = req.query.verifiedOnly === 'true';
-    const postedWithin =
-      typeof req.query.postedWithin === 'string' ? req.query.postedWithin.trim() : '';
-    let postedAfter: Date | undefined;
-    if (postedWithin === '7d') {
-      postedAfter = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
-    } else if (postedWithin === '30d') {
-      postedAfter = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    }
-
-    const rows = await runQuery('jobs.list', () =>
-      db
-        .select({
-          job: jobs,
-          organization: {
-            id: organizations.id,
-            name: organizations.name,
-            slug: organizations.slug,
-            industry: organizations.industry,
-            verified: organizations.verified,
-            location: organizations.location,
-            country: organizations.country,
-          },
-        })
-        .from(jobs)
-        .innerJoin(organizations, eq(jobs.organizationId, organizations.id))
-        .where(
-          and(
-            eq(jobs.status, 'published'),
-            eq(organizations.status, 'active'),
-            country ? eq(jobs.country, country) : undefined,
-            location ? ilike(jobs.location, `%${location}%`) : undefined,
-            workArrangement ? eq(jobs.workArrangement, workArrangement) : undefined,
-            employmentType ? eq(jobs.employmentType, employmentType) : undefined,
-            experienceLevel ? eq(jobs.experienceLevel, experienceLevel) : undefined,
-            verifiedOnly ? eq(organizations.verified, true) : undefined,
-            postedAfter ? gte(jobs.createdAt, postedAfter) : undefined,
-            q
-              ? or(
-                  ilike(jobs.title, `%${q}%`),
-                  ilike(jobs.description, `%${q}%`),
-                  ilike(jobs.requirements, `%${q}%`),
-                  ilike(organizations.name, `%${q}%`)
-                )
-              : undefined
-          )
-        )
-        .orderBy(desc(jobs.createdAt))
-        .limit(60)
-    );
-
-    let savedSet = new Set<number>();
-    let appliedMap = new Map<number, string>();
-    if (req.dbUser) {
-      const [sRows, aRows] = await Promise.all([
-        runQuery('jobs.savedUser', () =>
-          db.select().from(savedJobs).where(eq(savedJobs.userId, req.dbUser!.id))
-        ),
-        runQuery('jobs.appliedUser', () =>
-          db.select().from(jobApplications).where(eq(jobApplications.applicantId, req.dbUser!.id))
-        ),
-      ]);
-      savedSet = new Set(sRows.map((s) => s.jobId));
-      appliedMap = new Map(aRows.map((a) => [a.jobId, a.stage]));
-    }
-
-    res.json({
-      jobs: rows.map((r) => ({
-        ...r.job,
-        organization: r.organization,
-        isSaved: savedSet.has(r.job.id),
-        applicationStage: appliedMap.get(r.job.id) ?? null,
-      })),
-    });
-  } catch {
-    res.status(500).json({ error: 'Failed to load jobs' });
+  if (!isPostgresActive()) {
+    return res.json({ jobs: [] });
   }
+
+  const userId = req.dbUser!.id;
+  const qStr = typeof req.query.q === 'string' ? req.query.q.trim().toLowerCase() : '';
+  const country = typeof req.query.country === 'string' ? req.query.country.trim() : '';
+  const location = typeof req.query.location === 'string' ? req.query.location.trim().toLowerCase() : '';
+  const workArrangement =
+    typeof req.query.workArrangement === 'string' ? req.query.workArrangement.trim() : '';
+  const employmentType =
+    typeof req.query.employmentType === 'string' ? req.query.employmentType.trim() : '';
+  const experienceLevel =
+    typeof req.query.experienceLevel === 'string' ? req.query.experienceLevel.trim() : '';
+  const verifiedOnly = req.query.verifiedOnly === 'true';
+  const postedWithin = typeof req.query.postedWithin === 'string' ? req.query.postedWithin.trim() : '';
+  const cutoffMs =
+    postedWithin === '7d'
+      ? Date.now() - 7 * 86400_000
+      : postedWithin === '30d'
+        ? Date.now() - 30 * 86400_000
+        : 0;
+
+  const [jobRows, savedRows, myAppRows] = await Promise.all([
+    db
+      .select({
+        job: jobs,
+        org: organizations,
+      })
+      .from(jobs)
+      .innerJoin(organizations, eq(organizations.id, jobs.organizationId))
+      .where(and(eq(jobs.status, 'published'), eq(organizations.status, 'active')))
+      .orderBy(desc(jobs.createdAt))
+      .limit(100),
+    db.select({ jobId: savedJobs.jobId }).from(savedJobs).where(eq(savedJobs.userId, userId)),
+    db
+      .select({ jobId: jobApplications.jobId, stage: jobApplications.stage })
+      .from(jobApplications)
+      .where(eq(jobApplications.applicantId, userId)),
+  ]);
+
+  const savedSet = new Set<number>(savedRows.map((s) => s.jobId));
+  const appliedMap = new Map<number, string>(myAppRows.map((a) => [a.jobId, a.stage]));
+
+  const filtered = jobRows
+    .filter(({ job: j, org }) => {
+      if (country && j.country !== country) return false;
+      if (location && !j.location.toLowerCase().includes(location)) return false;
+      if (workArrangement && j.workArrangement !== workArrangement) return false;
+      if (employmentType && j.employmentType !== employmentType) return false;
+      if (experienceLevel && j.experienceLevel !== experienceLevel) return false;
+      if (verifiedOnly && !org.verified) return false;
+      if (cutoffMs && j.createdAt.getTime() < cutoffMs) return false;
+      if (qStr) {
+        const hay = `${j.title} ${j.description} ${j.requirements} ${org.name}`.toLowerCase();
+        if (!hay.includes(qStr)) return false;
+      }
+      return true;
+    })
+    .slice(0, 60)
+    .map(({ job: j, org }) => ({
+      id: j.id,
+      organizationId: j.organizationId,
+      title: j.title,
+      department: j.department,
+      description: j.description,
+      requirements: j.requirements,
+      location: j.location,
+      country: j.country,
+      workArrangement: j.workArrangement,
+      employmentType: j.employmentType,
+      experienceLevel: j.experienceLevel,
+      salaryRange: j.salaryRange,
+      status: j.status,
+      expiresAt: j.expiresAt ? j.expiresAt.toISOString() : null,
+      createdAt: j.createdAt.toISOString(),
+      organization: {
+        id: org.id,
+        name: org.name,
+        slug: org.slug,
+        industry: org.industry,
+        verified: org.verified,
+        location: org.location,
+        country: org.country,
+      },
+      isSaved: savedSet.has(j.id),
+      applicationStage: appliedMap.get(j.id) ?? null,
+    }));
+
+  res.json({ jobs: filtered });
 });
 
 router.get('/applications/me', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const rows = await runQuery('jobs.myApplications', () =>
-      db
-        .select({
-          application: jobApplications,
-          job: jobs,
-          organization: {
-            id: organizations.id,
-            name: organizations.name,
-            verified: organizations.verified,
-            location: organizations.location,
-            country: organizations.country,
-          },
-        })
-        .from(jobApplications)
-        .innerJoin(jobs, eq(jobApplications.jobId, jobs.id))
-        .innerJoin(organizations, eq(jobs.organizationId, organizations.id))
-        .where(eq(jobApplications.applicantId, req.dbUser!.id))
-        .orderBy(desc(jobApplications.updatedAt))
-    );
+  if (!isPostgresActive()) {
+    return res.json({ applications: [] });
+  }
 
-    const appIds = rows.map((r) => r.application.id);
-    const [historyRows, interviewRows] = appIds.length
+  const userId = req.dbUser!.id;
+  const appRows = await db
+    .select({
+      app: jobApplications,
+      job: jobs,
+      org: organizations,
+    })
+    .from(jobApplications)
+    .innerJoin(jobs, eq(jobs.id, jobApplications.jobId))
+    .innerJoin(organizations, eq(organizations.id, jobs.organizationId))
+    .where(eq(jobApplications.applicantId, userId))
+    .orderBy(desc(jobApplications.updatedAt));
+
+  const appIds = appRows.map((r) => r.app.id);
+  const [historyRows, interviewRows] =
+    appIds.length > 0
       ? await Promise.all([
-          runQuery('jobs.myApplicationHistory', () =>
-            db
-              .select({
-                id: applicationHistory.id,
-                applicationId: applicationHistory.applicationId,
-                fromStage: applicationHistory.fromStage,
-                toStage: applicationHistory.toStage,
-                createdAt: applicationHistory.createdAt,
-              })
-              .from(applicationHistory)
-              .where(inArray(applicationHistory.applicationId, appIds))
-              .orderBy(applicationHistory.createdAt)
-          ),
-          runQuery('jobs.myApplicationInterviews', () =>
-            db
-              .select({
-                id: interviews.id,
-                applicationId: interviews.applicationId,
-                interviewType: interviews.interviewType,
-                scheduledAt: interviews.scheduledAt,
-                locationOrLink: interviews.locationOrLink,
-                notes: interviews.notes,
-                status: interviews.status,
-              })
-              .from(interviews)
-              .where(inArray(interviews.applicationId, appIds))
-              .orderBy(desc(interviews.scheduledAt))
-          ),
+          db
+            .select()
+            .from(applicationHistory)
+            .where(inArray(applicationHistory.applicationId, appIds))
+            .orderBy(applicationHistory.createdAt),
+          db
+            .select()
+            .from(interviews)
+            .where(inArray(interviews.applicationId, appIds))
+            .orderBy(desc(interviews.scheduledAt)),
         ])
       : [[], []];
 
-    const historyByApp = new Map<
-      number,
-      Array<{ id: number; fromStage: string; toStage: string; createdAt: Date }>
-    >();
-    for (const h of historyRows) {
-      const list = historyByApp.get(h.applicationId) ?? [];
-      list.push({ id: h.id, fromStage: h.fromStage, toStage: h.toStage, createdAt: h.createdAt });
-      historyByApp.set(h.applicationId, list);
-    }
-
-    const interviewsByApp = new Map<number, typeof interviewRows>();
-    for (const iv of interviewRows) {
-      const list = interviewsByApp.get(iv.applicationId) ?? [];
-      list.push(iv);
-      interviewsByApp.set(iv.applicationId, list);
-    }
-
-    res.json({
-      applications: rows.map((r) => {
-        const { employerNotes: _hiddenNotes, ...safeApp } = r.application;
-        return {
-          ...safeApp,
-          job: r.job,
-          organization: r.organization,
-          history: historyByApp.get(r.application.id) ?? [],
-          interviews: interviewsByApp.get(r.application.id) ?? [],
-        };
-      }),
-    });
-  } catch {
-    res.status(500).json({ error: 'Failed to load your job applications' });
+  const historyByApp = new Map<number, typeof historyRows>();
+  for (const h of historyRows) {
+    const list = historyByApp.get(h.applicationId) || [];
+    list.push(h);
+    historyByApp.set(h.applicationId, list);
   }
+
+  const interviewsByApp = new Map<number, typeof interviewRows>();
+  for (const iv of interviewRows) {
+    const list = interviewsByApp.get(iv.applicationId) || [];
+    list.push(iv);
+    interviewsByApp.set(iv.applicationId, list);
+  }
+
+  const applications = appRows.map(({ app, job, org }) => ({
+    id: app.id,
+    jobId: app.jobId,
+    cvDocumentId: app.cvDocumentId ?? null,
+    coverLetter: app.coverLetter,
+    stage: app.stage,
+    createdAt: app.createdAt.toISOString(),
+    updatedAt: app.updatedAt.toISOString(),
+    job: {
+      ...job,
+      expiresAt: job.expiresAt ? job.expiresAt.toISOString() : null,
+      createdAt: job.createdAt.toISOString(),
+      updatedAt: job.updatedAt.toISOString(),
+    },
+    organization: {
+      id: org.id,
+      name: org.name,
+      verified: org.verified,
+      location: org.location,
+      country: org.country,
+    },
+    history: (historyByApp.get(app.id) || []).map((h) => ({
+      id: h.id,
+      fromStage: h.fromStage,
+      toStage: h.toStage,
+      note: h.note,
+      createdAt: h.createdAt.toISOString(),
+    })),
+    interviews: (interviewsByApp.get(app.id) || []).map((iv) => ({
+      id: iv.id,
+      applicationId: iv.applicationId,
+      interviewType: iv.interviewType,
+      scheduledAt: iv.scheduledAt.toISOString(),
+      locationOrLink: iv.locationOrLink,
+      notes: iv.notes,
+      status: iv.status,
+    })),
+  }));
+
+  res.json({ applications });
+});
+
+router.post('/interviews/ics', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    interviewId: z.number().int().positive(),
+    jobTitle: z.string().min(1).max(200),
+    organizationName: z.string().min(1).max(200),
+    candidateName: z.string().max(160).optional(),
+    interviewType: z.string().min(1).max(40).default('video'),
+    scheduledAt: z.string().min(4),
+    locationOrLink: z.string().max(500).optional(),
+    notes: z.string().max(2000).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid calendar invite payload' });
+  }
+  const scheduledDate = new Date(parsed.data.scheduledAt);
+  if (Number.isNaN(scheduledDate.getTime())) {
+    return res.status(400).json({ error: 'Invalid interview date/time' });
+  }
+
+  const ics = buildInterviewIcs({
+    interviewId: parsed.data.interviewId,
+    jobTitle: parsed.data.jobTitle,
+    organizationName: parsed.data.organizationName,
+    candidateName: parsed.data.candidateName || req.dbUser!.fullName,
+    interviewType: parsed.data.interviewType,
+    scheduledAt: scheduledDate,
+    locationOrLink: parsed.data.locationOrLink || '',
+    notes: parsed.data.notes || '',
+  });
+
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="resumind-interview-${parsed.data.interviewId}.ics"`
+  );
+  res.send(ics);
 });
 
 router.get('/interviews/:interviewId/ics', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const interviewId = Number(req.params.interviewId);
-    if (!Number.isInteger(interviewId) || interviewId <= 0) {
-      return res.status(400).json({ error: 'Invalid interview ID' });
-    }
-
-    const [row] = await runQuery('jobs.interviewIcs', () =>
-      db
-        .select({
-          interview: interviews,
-          applicantId: jobApplications.applicantId,
-          jobTitle: jobs.title,
-          orgName: organizations.name,
-        })
-        .from(interviews)
-        .innerJoin(jobApplications, eq(interviews.applicationId, jobApplications.id))
-        .innerJoin(jobs, eq(jobApplications.jobId, jobs.id))
-        .innerJoin(organizations, eq(jobs.organizationId, organizations.id))
-        .where(eq(interviews.id, interviewId))
-        .limit(1)
-    );
-
-    if (!row || row.applicantId !== req.dbUser!.id) {
-      return res.status(404).json({ error: 'Interview not found' });
-    }
-
-    const ics = buildInterviewIcs({
-      interviewId: row.interview.id,
-      jobTitle: row.jobTitle,
-      organizationName: row.orgName,
-      candidateName: req.dbUser!.fullName,
-      interviewType: row.interview.interviewType,
-      scheduledAt: new Date(row.interview.scheduledAt),
-      locationOrLink: row.interview.locationOrLink,
-      notes: row.interview.notes,
-    });
-
-    res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
-    res.setHeader('Content-Disposition', `attachment; filename="resumind-interview-${interviewId}.ics"`);
-    res.send(ics);
-  } catch {
-    res.status(500).json({ error: 'Unable to generate calendar invite' });
+  const interviewId = Number(req.params.interviewId);
+  if (!Number.isInteger(interviewId) || interviewId <= 0) {
+    return res.status(400).json({ error: 'Invalid interview ID' });
   }
+  if (!isPostgresActive()) {
+    return res.status(404).json({ error: 'Interview not found' });
+  }
+
+  const [row] = await db
+    .select({
+      interview: interviews,
+      app: jobApplications,
+      job: jobs,
+      org: organizations,
+    })
+    .from(interviews)
+    .innerJoin(jobApplications, eq(jobApplications.id, interviews.applicationId))
+    .innerJoin(jobs, eq(jobs.id, jobApplications.jobId))
+    .innerJoin(organizations, eq(organizations.id, interviews.organizationId))
+    .where(eq(interviews.id, interviewId))
+    .limit(1);
+
+  if (!row) {
+    return res.status(404).json({ error: 'Interview not found' });
+  }
+
+  const userId = req.dbUser!.id;
+  const isStaff = ['admin', 'superadmin'].includes(req.dbUser!.role);
+  if (row.app.applicantId !== userId && !isStaff) {
+    const [member] = await db
+      .select({ id: organizationMembers.id })
+      .from(organizationMembers)
+      .where(
+        and(
+          eq(organizationMembers.organizationId, row.org.id),
+          eq(organizationMembers.userId, userId),
+          eq(organizationMembers.status, 'active')
+        )
+      )
+      .limit(1);
+    if (!member) {
+      return res.status(403).json({ error: 'Not authorized to download this calendar invite' });
+    }
+  }
+
+  const ics = buildInterviewIcs({
+    interviewId: row.interview.id,
+    jobTitle: row.job.title,
+    organizationName: row.org.name,
+    candidateName: req.dbUser!.fullName,
+    interviewType: row.interview.interviewType,
+    scheduledAt: row.interview.scheduledAt,
+    locationOrLink: row.interview.locationOrLink,
+    notes: row.interview.notes,
+  });
+
+  res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
+  res.setHeader(
+    'Content-Disposition',
+    `attachment; filename="resumind-interview-${row.interview.id}.ics"`
+  );
+  res.send(ics);
 });
 
 router.post('/:id/save', requireAuth, async (req: AuthRequest, res) => {
   const jobId = Number(req.params.id);
-  const userId = req.dbUser!.id;
   if (!Number.isInteger(jobId) || jobId <= 0) {
     return res.status(400).json({ error: 'Invalid job ID' });
   }
+  if (!isPostgresActive()) {
+    return res.json({ saved: true });
+  }
 
-  const existing = await runQuery('jobs.checkSaved', () =>
-    db
-      .select()
-      .from(savedJobs)
-      .where(and(eq(savedJobs.jobId, jobId), eq(savedJobs.userId, userId)))
-      .limit(1)
-  );
-  if (existing[0]) {
-    await runQuery('jobs.unsave', () =>
-      db.delete(savedJobs).where(eq(savedJobs.id, existing[0].id))
-    );
+  const userId = req.dbUser!.id;
+  const [existing] = await db
+    .select({ id: savedJobs.id })
+    .from(savedJobs)
+    .where(and(eq(savedJobs.jobId, jobId), eq(savedJobs.userId, userId)))
+    .limit(1);
+
+  if (existing) {
+    await db.delete(savedJobs).where(eq(savedJobs.id, existing.id));
     return res.json({ saved: false });
   }
-  await runQuery('jobs.save', () => db.insert(savedJobs).values({ jobId, userId }));
+
+  await db.insert(savedJobs).values({ jobId, userId }).onConflictDoNothing();
   res.json({ saved: true });
 });
 
 router.post('/:id/apply', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const jobId = Number(req.params.id);
-    const schema = z.object({
-      cvDocumentId: z.number().int().positive().optional().nullable(),
-      coverLetter: z.string().max(5000).default(''),
-    });
-    const parsed = schema.safeParse(req.body);
-    if (!Number.isInteger(jobId) || jobId <= 0 || !parsed.success) {
-      return res.status(400).json({ error: 'Invalid job application payload' });
+  const jobId = Number(req.params.id);
+  if (!Number.isInteger(jobId) || jobId <= 0) {
+    return res.status(400).json({ error: 'Invalid job ID' });
+  }
+  if (!isPostgresActive()) {
+    return res.status(404).json({ error: 'Job vacancy is not open for applications' });
+  }
+
+  const schema = z.object({
+    cvDocumentId: z.number().int().positive().nullable().optional(),
+    coverLetter: z.string().max(10000).optional(),
+  });
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid application payload' });
+  }
+
+  const userId = req.dbUser!.id;
+  const [jobRow] = await db
+    .select({ job: jobs, org: organizations })
+    .from(jobs)
+    .innerJoin(organizations, eq(organizations.id, jobs.organizationId))
+    .where(eq(jobs.id, jobId))
+    .limit(1);
+
+  if (!jobRow || jobRow.job.status !== 'published' || jobRow.org.status !== 'active') {
+    return res.status(404).json({ error: 'Job vacancy is not open for applications' });
+  }
+
+  let selectedCv: typeof cvDocuments.$inferSelect | null = null;
+  if (parsed.data.cvDocumentId) {
+    const [cv] = await db
+      .select()
+      .from(cvDocuments)
+      .where(and(eq(cvDocuments.id, parsed.data.cvDocumentId), eq(cvDocuments.userId, userId)))
+      .limit(1);
+    if (!cv) {
+      return res.status(403).json({ error: 'Selected CV document does not belong to you' });
     }
+    selectedCv = cv;
+  }
 
-    const userId = req.dbUser!.id;
+  const [existing] = await db
+    .select()
+    .from(jobApplications)
+    .where(and(eq(jobApplications.jobId, jobId), eq(jobApplications.applicantId, userId)))
+    .limit(1);
 
-    const jobRows = await runQuery('jobs.findForApply', () =>
-      db.select().from(jobs).where(eq(jobs.id, jobId)).limit(1)
-    );
-    if (!jobRows[0] || jobRows[0].status !== 'published') {
-      return res.status(404).json({ error: 'Job vacancy is not open for applications' });
-    }
+  const coverLetter = (parsed.data.coverLetter || '').trim();
 
-    if (parsed.data.cvDocumentId) {
-      const cvRows = await runQuery('jobs.verifyCvOwner', () =>
-        db
-          .select()
-          .from(cvDocuments)
-          .where(and(eq(cvDocuments.id, parsed.data.cvDocumentId!), eq(cvDocuments.userId, userId)))
-          .limit(1)
-      );
-      if (!cvRows[0]) {
-        return res.status(403).json({ error: 'Selected CV document does not belong to you' });
-      }
-    }
-
-    const existingApp = await runQuery('jobs.checkDuplicateApp', () =>
-      db
-        .select()
-        .from(jobApplications)
-        .where(and(eq(jobApplications.jobId, jobId), eq(jobApplications.applicantId, userId)))
-        .limit(1)
-    );
-    if (existingApp[0]) {
-      if (existingApp[0].stage === 'withdrawn') {
-        const reopened = await runQuery('jobs.reapply', () =>
-          db
-            .update(jobApplications)
-            .set({
-              stage: 'submitted',
-              cvDocumentId: parsed.data.cvDocumentId ?? null,
-              coverLetter: parsed.data.coverLetter.trim(),
-              updatedAt: new Date(),
-            })
-            .where(eq(jobApplications.id, existingApp[0].id))
-            .returning()
-        );
-        await runQuery('jobs.reapplyHistory', () =>
-          db.insert(applicationHistory).values({
-            applicationId: reopened[0].id,
-            fromStage: 'withdrawn',
-            toStage: 'submitted',
-            changedById: userId,
-            note: 'Candidate re-submitted application',
-          })
-        );
-        return res.status(201).json({ application: reopened[0] });
-      }
+  if (existing) {
+    if (existing.stage !== 'withdrawn') {
       return res.status(409).json({ error: 'You have already applied for this vacancy' });
     }
 
-    const inserted = await runQuery('jobs.createApplication', () =>
-      db
-        .insert(jobApplications)
-        .values({
-          jobId,
-          applicantId: userId,
-          cvDocumentId: parsed.data.cvDocumentId ?? null,
-          coverLetter: parsed.data.coverLetter.trim(),
-          stage: 'submitted',
-        })
-        .returning()
-    );
+    const snapshotKey =
+      selectedCv && selectedCv.storageKey
+        ? await copyCvSnapshotObject({
+            sourceStorageKey: selectedCv.storageKey,
+            applicationId: existing.id,
+            fileName: selectedCv.fileName,
+            mimeType: selectedCv.mimeType,
+          }).catch(() => null)
+        : null;
 
-    await runQuery('jobs.createHistory', () =>
-      db.insert(applicationHistory).values({
-        applicationId: inserted[0].id,
-        fromStage: '',
+    const [updated] = await db.transaction(async (tx) => {
+      const [app] = await tx
+        .update(jobApplications)
+        .set({
+          stage: 'submitted',
+          coverLetter,
+          cvDocumentId: selectedCv?.id ?? null,
+          cvTitle: selectedCv?.title ?? null,
+          cvFileName: selectedCv?.fileName ?? null,
+          cvMimeType: selectedCv?.mimeType ?? null,
+          cvStorageKey: snapshotKey,
+          cvExtractedText: selectedCv?.extractedText?.slice(0, 60000) ?? null,
+          updatedAt: new Date(),
+        })
+        .where(eq(jobApplications.id, existing.id))
+        .returning();
+
+      await tx.insert(applicationHistory).values({
+        applicationId: existing.id,
+        fromStage: 'withdrawn',
         toStage: 'submitted',
         changedById: userId,
-        note: 'Application submitted',
-      })
-    );
+        note: 'Candidate re-submitted application',
+      });
+      return [app];
+    });
 
-    // Notify organization recruiters/owners
-    const orgStaff = await runQuery('jobs.orgStaff', () =>
-      db
-        .select({
-          userId: organizationMembers.userId,
-          role: organizationMembers.role,
-          email: users.email,
-          fullName: users.fullName,
-        })
-        .from(organizationMembers)
-        .innerJoin(users, eq(organizationMembers.userId, users.id))
-        .where(
-          and(
-            eq(organizationMembers.organizationId, jobRows[0].organizationId),
-            eq(organizationMembers.status, 'active')
-          )
-        )
-    );
-    for (const member of orgStaff) {
-      if (['owner', 'admin', 'recruiter'].includes(member.role)) {
-        await createNotification({
-          userId: member.userId,
-          actorId: userId,
-          type: 'job_application',
-          title: `New application for ${jobRows[0].title}`,
-          body: `${req.dbUser!.fullName} submitted an application.`,
-          linkTab: 'employers',
-          entityId: jobId,
-        });
-        if (member.email) {
-          void dispatchOutboundEmailNotification({
-            toEmail: member.email,
-            toName: member.fullName,
-            subject: `New application for ${jobRows[0].title} on ResuMind`,
-            text: `${req.dbUser!.fullName} submitted an application for "${jobRows[0].title}".`,
-            eventType: 'job_application_submitted',
-          });
-        }
-      }
-    }
-
-    res.status(201).json({ application: inserted[0] });
-  } catch (err: unknown) {
-    const status = (err as { status?: number })?.status || 500;
-    const msg = err instanceof Error ? err.message : 'Unable to submit application';
-    res.status(status).json({ error: msg });
+    return res.json({ application: updated });
   }
+
+  const created = await db.transaction(async (tx) => {
+    const [app] = await tx
+      .insert(jobApplications)
+      .values({
+        jobId,
+        applicantId: userId,
+        cvDocumentId: selectedCv?.id ?? null,
+        cvTitle: selectedCv?.title ?? null,
+        cvFileName: selectedCv?.fileName ?? null,
+        cvMimeType: selectedCv?.mimeType ?? null,
+        cvStorageKey: null,
+        cvExtractedText: selectedCv?.extractedText?.slice(0, 60000) ?? null,
+        coverLetter,
+        stage: 'submitted',
+      })
+      .returning();
+
+    await tx.insert(applicationHistory).values({
+      applicationId: app.id,
+      fromStage: '',
+      toStage: 'submitted',
+      changedById: userId,
+      note: 'Application submitted',
+    });
+
+    return app;
+  });
+
+  if (selectedCv && selectedCv.storageKey) {
+    const snapshotKey = await copyCvSnapshotObject({
+      sourceStorageKey: selectedCv.storageKey,
+      applicationId: created.id,
+      fileName: selectedCv.fileName,
+      mimeType: selectedCv.mimeType,
+    }).catch(() => null);
+    if (snapshotKey) {
+      await db
+        .update(jobApplications)
+        .set({ cvStorageKey: snapshotKey })
+        .where(eq(jobApplications.id, created.id));
+      created.cvStorageKey = snapshotKey;
+    }
+  }
+
+  // Notify active org owners, admins, and recruiters
+  const reviewers = await db
+    .select({ userId: organizationMembers.userId })
+    .from(organizationMembers)
+    .where(
+      and(
+        eq(organizationMembers.organizationId, jobRow.org.id),
+        eq(organizationMembers.status, 'active'),
+        sql`${organizationMembers.role} in ('owner', 'admin', 'recruiter')`
+      )
+    );
+
+  await Promise.all(
+    reviewers.map((r) =>
+      createNotification({
+        userId: r.userId,
+        actorId: userId,
+        type: 'job_application',
+        title: `New application for ${jobRow.job.title}`,
+        body: `${req.dbUser!.fullName} submitted an application.`,
+        linkTab: 'employers',
+        entityId: jobId,
+      })
+    )
+  );
+
+  res.status(201).json({ application: created });
 });
 
 router.post('/applications/:appId/withdraw', requireAuth, async (req: AuthRequest, res) => {
@@ -418,34 +510,42 @@ router.post('/applications/:appId/withdraw', requireAuth, async (req: AuthReques
   if (!Number.isInteger(appId) || appId <= 0) {
     return res.status(400).json({ error: 'Invalid application ID' });
   }
-
-  const rows = await runQuery('jobs.findAppWithdraw', () =>
-    db.select().from(jobApplications).where(eq(jobApplications.id, appId)).limit(1)
-  );
-  if (!rows[0] || rows[0].applicantId !== req.dbUser!.id) {
+  if (!isPostgresActive()) {
     return res.status(404).json({ error: 'Application not found' });
   }
-  if (['offer', 'hired', 'rejected', 'withdrawn'].includes(rows[0].stage)) {
-    return res.status(400).json({ error: `Cannot withdraw application in '${rows[0].stage}' stage` });
+
+  const userId = req.dbUser!.id;
+  const [existing] = await db
+    .select()
+    .from(jobApplications)
+    .where(and(eq(jobApplications.id, appId), eq(jobApplications.applicantId, userId)))
+    .limit(1);
+
+  if (!existing) {
+    return res.status(404).json({ error: 'Application not found' });
+  }
+  if (['offer', 'hired', 'rejected', 'withdrawn'].includes(existing.stage)) {
+    return res.status(400).json({ error: `Cannot withdraw application in '${existing.stage}' stage` });
   }
 
-  const updated = await runQuery('jobs.withdrawApp', () =>
-    db
+  const [updated] = await db.transaction(async (tx) => {
+    const [app] = await tx
       .update(jobApplications)
       .set({ stage: 'withdrawn', updatedAt: new Date() })
       .where(eq(jobApplications.id, appId))
-      .returning()
-  );
-  await runQuery('jobs.withdrawHistory', () =>
-    db.insert(applicationHistory).values({
+      .returning();
+
+    await tx.insert(applicationHistory).values({
       applicationId: appId,
-      fromStage: rows[0].stage,
+      fromStage: existing.stage,
       toStage: 'withdrawn',
-      changedById: req.dbUser!.id,
+      changedById: userId,
       note: 'Withdrawn by candidate',
-    })
-  );
-  res.json({ application: updated[0] });
+    });
+    return [app];
+  });
+
+  res.json({ application: updated });
 });
 
 export default router;

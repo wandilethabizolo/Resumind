@@ -129,6 +129,17 @@ export const PostModal: React.FC<PostModalProps> = ({
     return () => window.clearTimeout(timer);
   }, [initialFocusMedia, initialFocusVideo, initialPost, initialPostType, isOpen]);
 
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !submitting && !uploadingImage && !uploadingVideo) {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose, submitting, uploadingImage, uploadingVideo]);
+
   if (!isOpen) return null;
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -245,21 +256,25 @@ export const PostModal: React.FC<PostModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0B1220]/60 p-4"
       onClick={(e) => {
         if (e.target === e.currentTarget && !submitting && !mediaBusy) onClose();
       }}
     >
-      <div className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-xl border border-slate-200 bg-white shadow-xl dark:border-slate-800 dark:bg-slate-900">
-        <div className="flex items-center justify-between border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+      <div
+        role="dialog"
+        aria-modal="true"
+        className="max-h-[92vh] w-full max-w-xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white shadow-xl dark:border-[#293548] dark:bg-[#151F30]"
+      >
+        <div className="flex items-center justify-between border-b border-[#E2E8F0] px-5 py-3.5 dark:border-[#293548]">
+          <h2 className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
             {initialPost ? 'Edit post' : 'Create a post'}
           </h2>
           <button
             type="button"
             onClick={onClose}
             disabled={submitting || mediaBusy}
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-[#F8FAFC] dark:text-slate-400 dark:hover:bg-[#1C293E]"
             aria-label="Close modal"
           >
             <X className="h-4 w-4" />
@@ -269,7 +284,7 @@ export const PostModal: React.FC<PostModalProps> = ({
         <form onSubmit={handleFormSubmit} className="p-5">
           <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-3">
-              <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#0F5C4D] text-sm font-semibold text-white">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full bg-[#2563EB] text-sm font-semibold text-white">
                 {authorAvatar ? (
                   <img
                     src={authorAvatar}
@@ -282,11 +297,11 @@ export const PostModal: React.FC<PostModalProps> = ({
                 )}
               </div>
               <div>
-                <p className="text-sm font-semibold text-slate-900 dark:text-white">{authorName}</p>
+                <p className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">{authorName}</p>
                 <select
                   value={visibility}
                   onChange={(e) => setVisibility(e.target.value as 'public' | 'connections')}
-                  className="mt-0.5 rounded border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-950 dark:text-slate-300"
+                  className="mt-0.5 rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-0.5 text-xs text-slate-700 dark:border-[#293548] dark:bg-[#0B1220] dark:text-slate-300"
                 >
                   <option value="public">Anyone on ResuMind</option>
                   <option value="connections">Connections only</option>
@@ -294,7 +309,7 @@ export const PostModal: React.FC<PostModalProps> = ({
               </div>
             </div>
 
-            <div className="flex items-center gap-1 rounded-lg border border-slate-200 p-0.5 text-xs dark:border-slate-700">
+            <div className="flex items-center gap-1 rounded-lg border border-[#E2E8F0] p-0.5 text-xs dark:border-[#293548]">
               {(
                 [
                   { id: 'update', label: 'Update', icon: FileText },
@@ -310,8 +325,8 @@ export const PostModal: React.FC<PostModalProps> = ({
                     onClick={() => setPostType(t.id)}
                     className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 font-medium ${
                       active
-                        ? 'bg-[#0F5C4D] text-white'
-                        : 'text-slate-600 hover:text-slate-900 dark:text-slate-300'
+                        ? 'bg-[#2563EB] text-white dark:bg-[#60A5FA] dark:text-[#0B1220]'
+                        : 'text-slate-600 hover:text-[#0F172A] dark:text-slate-300 dark:hover:text-[#F1F5F9]'
                     }`}
                   >
                     <Icon className="h-3 w-3" />
@@ -328,7 +343,7 @@ export const PostModal: React.FC<PostModalProps> = ({
             value={content}
             onChange={(e) => setContent(e.target.value)}
             placeholder="What do you want to talk about?"
-            className="mt-4 w-full resize-none rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-3 text-sm text-slate-900 focus:border-[#0F5C4D] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-100"
+            className="mt-4 w-full resize-none rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3.5 py-3 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
           />
 
           <div className="mt-3">
@@ -337,7 +352,7 @@ export const PostModal: React.FC<PostModalProps> = ({
               value={topic}
               onChange={(e) => setTopic(e.target.value)}
               placeholder="Topic (optional, e.g. Software Engineering, Finance, Mbabane)"
-              className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:border-[#0F5C4D] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             />
           </div>
 
@@ -354,20 +369,20 @@ export const PostModal: React.FC<PostModalProps> = ({
                   }
                 }}
                 placeholder="Paste image URL (https://...)"
-                className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs text-slate-700 focus:border-[#0F5C4D] focus:outline-none dark:border-slate-700 dark:bg-slate-950 dark:text-slate-200"
+                className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
               />
             </div>
           )}
 
           {uploadingVideo && (
-            <div className="mt-3 rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950">
+            <div className="mt-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#293548] dark:bg-[#0B1220]">
               <div className="flex items-center justify-between text-xs font-medium text-slate-700 dark:text-slate-300">
                 <span>Uploading video...</span>
                 <span className="font-mono tabular-nums">{videoProgress}%</span>
               </div>
-              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-[#293548]">
                 <div
-                  className="h-full bg-[#0F5C4D] transition-all"
+                  className="h-full bg-[#2563EB] transition-all dark:bg-[#60A5FA]"
                   style={{ width: `${videoProgress}%` }}
                 />
               </div>
@@ -375,7 +390,7 @@ export const PostModal: React.FC<PostModalProps> = ({
           )}
 
           {imageUrl && (
-            <div className="relative mt-3 overflow-hidden rounded-lg border border-slate-200 dark:border-slate-800">
+            <div className="relative mt-3 overflow-hidden rounded-lg border border-[#E2E8F0] dark:border-[#293548]">
               <img
                 src={imageUrl}
                 alt="Selected attachment preview"
@@ -384,7 +399,7 @@ export const PostModal: React.FC<PostModalProps> = ({
               <button
                 type="button"
                 onClick={() => setImageUrl('')}
-                className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-900"
+                className="absolute right-2 top-2 inline-flex items-center gap-1 rounded-lg bg-[#0B1220]/80 px-2.5 py-1 text-xs font-medium text-white hover:bg-[#0B1220]"
               >
                 <Trash2 className="h-3 w-3" />
                 Remove
@@ -405,7 +420,7 @@ export const PostModal: React.FC<PostModalProps> = ({
                   setVideoUrl('');
                   setVideoDurationSeconds(null);
                 }}
-                className="absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-lg bg-slate-900/80 px-2.5 py-1 text-xs font-medium text-white hover:bg-slate-900"
+                className="absolute left-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-lg bg-[#0B1220]/80 px-2.5 py-1 text-xs font-medium text-white hover:bg-[#0B1220]"
               >
                 <Trash2 className="h-3 w-3" />
                 Remove video
@@ -430,15 +445,15 @@ export const PostModal: React.FC<PostModalProps> = ({
             className="hidden"
           />
 
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200 pt-3.5 dark:border-slate-800">
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-[#E2E8F0] pt-3.5 dark:border-[#293548]">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={mediaBusy}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-50 dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
               >
-                <ImagePlus className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+                <ImagePlus className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
                 {uploadingImage ? 'Processing...' : 'Photo'}
               </button>
               <button
@@ -446,16 +461,16 @@ export const PostModal: React.FC<PostModalProps> = ({
                 onClick={() => videoInputRef.current?.click()}
                 disabled={mediaBusy}
                 title="Upload video up to 3 minutes (max 65 MB)"
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-50 dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
               >
-                <Film className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                <Film className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
                 {uploadingVideo ? 'Uploading...' : 'Video (≤ 3m)'}
               </button>
               <button
                 type="button"
                 onClick={() => setShowUrlInput((v) => !v)}
                 disabled={mediaBusy}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-[#F8FAFC] disabled:opacity-50 dark:border-[#293548] dark:text-slate-300 dark:hover:bg-[#1C293E]"
               >
                 <Link2 className="h-3.5 w-3.5" />
                 Image URL
@@ -465,7 +480,7 @@ export const PostModal: React.FC<PostModalProps> = ({
             <button
               type="submit"
               disabled={submitting || mediaBusy || !content.trim()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0c4a3e] disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD] disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               {submitting ? 'Saving...' : initialPost ? 'Save changes' : 'Post'}

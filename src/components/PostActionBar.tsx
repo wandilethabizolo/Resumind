@@ -45,7 +45,7 @@ export const PostActionBar: React.FC<PostActionBarProps> = ({
               type="button"
               onClick={() => onOpenAnalytics(post.id)}
               title="View post analytics"
-              className="ml-auto inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-slate-200 px-2.5 text-[11px] font-medium text-slate-700 transition-colors hover:border-[#0F5C4D] hover:bg-slate-50 hover:text-[#0F5C4D] focus-visible:outline-2 focus-visible:outline-[#0F5C4D] dark:border-slate-700 dark:text-slate-200 dark:hover:border-emerald-500 dark:hover:bg-slate-800 dark:hover:text-emerald-400"
+              className="ml-auto inline-flex h-7 items-center gap-1.5 whitespace-nowrap rounded-md border border-[#E2E8F0] px-2.5 text-[11px] font-medium text-[#0F172A] transition-colors hover:border-[#2563EB] hover:bg-[#F8FAFC] hover:text-[#2563EB] focus-visible:outline-2 focus-visible:outline-[#2563EB] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:border-[#60A5FA] dark:hover:bg-[#1C293E] dark:hover:text-[#60A5FA] dark:focus-visible:outline-[#60A5FA]"
             >
               <BarChart2 className="h-3.5 w-3.5 shrink-0" />
               <span>View Analytics</span>
@@ -54,7 +54,7 @@ export const PostActionBar: React.FC<PostActionBarProps> = ({
         </div>
       )}
 
-      <div className="mt-2.5 flex items-center justify-between gap-0.5 border-t border-slate-200 pt-1.5 sm:grid sm:grid-cols-5 sm:gap-1 dark:border-slate-800">
+      <div className="mt-2.5 flex items-center justify-between gap-0.5 border-t border-[#E2E8F0] pt-1.5 sm:grid sm:grid-cols-5 sm:gap-1 dark:border-[#293548]">
         <div className="flex min-w-0 justify-start sm:w-full sm:justify-center">
           <PostReactionButton
             userReaction={post.userReaction}
@@ -76,10 +76,10 @@ export const PostActionBar: React.FC<PostActionBarProps> = ({
           aria-expanded={commentsOpen}
           aria-label={`Comments (${post.commentCount})`}
           title={`Comments (${post.commentCount})`}
-          className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:w-full sm:px-2.5 sm:text-xs dark:hover:bg-slate-800 ${
+          className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-[#F1F5F9] focus-visible:outline-2 focus-visible:outline-[#2563EB] sm:w-full sm:px-2.5 sm:text-xs dark:hover:bg-[#1C293E] dark:focus-visible:outline-[#60A5FA] ${
             commentsOpen
-              ? 'text-[#0F5C4D] dark:text-emerald-400'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              ? 'text-[#2563EB] dark:text-[#60A5FA]'
+              : 'text-slate-600 hover:text-[#0F172A] dark:text-slate-400 dark:hover:text-[#F1F5F9]'
           }`}
         >
           <MessageSquare className="h-3.5 w-3.5 shrink-0" />
@@ -114,10 +114,10 @@ export const PostActionBar: React.FC<PostActionBarProps> = ({
           }}
           aria-pressed={Boolean(post.isSaved)}
           title={post.isSaved ? 'Remove from saved posts' : 'Save post'}
-          className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:w-full sm:px-2.5 sm:text-xs dark:hover:bg-slate-800 ${
+          className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-[#F1F5F9] focus-visible:outline-2 focus-visible:outline-[#2563EB] sm:w-full sm:px-2.5 sm:text-xs dark:hover:bg-[#1C293E] dark:focus-visible:outline-[#60A5FA] ${
             post.isSaved
-              ? 'text-[#0F5C4D] dark:text-emerald-400'
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              ? 'text-[#2563EB] dark:text-[#60A5FA]'
+              : 'text-slate-600 hover:text-[#0F172A] dark:text-slate-400 dark:hover:text-[#F1F5F9]'
           }`}
         >
           <Bookmark className={`h-3.5 w-3.5 shrink-0 ${post.isSaved ? 'fill-current' : ''}`} />

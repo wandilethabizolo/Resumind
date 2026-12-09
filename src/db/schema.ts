@@ -1,6 +1,8 @@
-import { relations } from 'drizzle-orm';
+import { relations, sql } from 'drizzle-orm';
 import {
+  type AnyPgColumn,
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -23,6 +25,7 @@ export const users = pgTable(
     email: text('email').notNull().unique(),
     fullName: text('full_name').notNull(),
     role: text('role').notNull().default('user'), // 'user' | 'moderator' | 'admin' | 'superadmin'
+    accountType: text('account_type').notNull().default('professional'), // 'professional' | 'student' | 'recruiter' | 'company_admin'
     status: text('status').notNull().default('active'), // 'active' | 'suspended'
     mfaEnabled: boolean('mfa_enabled').notNull().default(false),
     mfaSecret: text('mfa_secret'),
@@ -31,8 +34,15 @@ export const users = pgTable(
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [
+    uniqueIndex('users_email_lower_idx').on(sql`lower(${table.email})`),
     index('users_role_idx').on(table.role),
     index('users_status_idx').on(table.status),
+    check('users_role_check', sql`${table.role} in ('user', 'moderator', 'admin', 'superadmin')`),
+    check(
+      'users_account_type_check',
+      sql`${table.accountType} in ('professional', 'student', 'recruiter', 'company_admin')`
+    ),
+    check('users_status_check', sql`${table.status} in ('active', 'suspended')`),
   ]
 );
 
@@ -114,6 +124,7 @@ export const profiles = pgTable(
     website: text('website').notNull().default(''),
     linkedinUrl: text('linkedin_url').notNull().default(''),
     githubUrl: text('github_url').notNull().default(''),
+    contactEmail: text('contact_email').notNull().default(''),
     visibility: text('visibility').notNull().default('public'), // 'public' | 'connections' | 'private'
     showEmail: boolean('show_email').notNull().default(false),
     openToWork: boolean('open_to_work').notNull().default(true),
@@ -130,6 +141,7 @@ export const profiles = pgTable(
   (table) => [
     index('profiles_country_idx').on(table.country),
     index('profiles_visibility_idx').on(table.visibility),
+    check('profiles_visibility_check', sql`${table.visibility} in ('public', 'connections', 'private')`),
   ]
 );
 
@@ -155,12 +167,20 @@ export const organizations = pgTable(
     verificationStatus: text('verification_status').notNull().default('pending'), // 'pending' | 'verified' | 'rejected'
     status: text('status').notNull().default('active'), // 'active' | 'suspended'
     createdById: integer('created_by_id')
-      .references(() => users.id)
+      .references(() => users.id, { onDelete: 'restrict' })
       .notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('orgs_country_idx').on(table.country)]
+  (table) => [
+    index('orgs_country_idx').on(table.country),
+    index('orgs_created_by_idx').on(table.createdById),
+    check(
+      'organizations_verification_status_check',
+      sql`${table.verificationStatus} in ('pending', 'verified', 'rejected')`
+    ),
+    check('organizations_status_check', sql`${table.status} in ('active', 'suspended')`),
+  ]
 );
 
 export const organizationMembers = pgTable(
@@ -173,13 +193,21 @@ export const organizationMembers = pgTable(
     userId: integer('user_id')
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
-    role: text('role').notNull().default('recruiter'), // 'owner' | 'admin' | 'recruiter' | 'viewer'
-    status: text('status').notNull().default('active'), // 'active' | 'invited' | 'removed'
+    role: text('role').notNull().default('recruiter'), // 'owner' | 'admin' | 'recruiter' | 'hiring_manager' | 'interviewer' | 'viewer'
+    status: text('status').notNull().default('active'), // 'active' | 'invited' | 'suspended' | 'removed'
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [
     uniqueIndex('org_member_unique_idx').on(table.organizationId, table.userId),
     index('org_member_user_idx').on(table.userId),
+    check(
+      'org_member_role_check',
+      sql`${table.role} in ('owner', 'admin', 'recruiter', 'hiring_manager', 'interviewer', 'viewer')`
+    ),
+    check(
+      'org_member_status_check',
+      sql`${table.status} in ('active', 'invited', 'suspended', 'removed')`
+    ),
   ]
 );
 
@@ -199,11 +227,15 @@ export const posts = pgTable(
     }),
     content: text('content').notNull(),
     imageUrl: text('image_url'),
+    imageStorageKey: text('image_storage_key'),
     videoUrl: text('video_url'),
+    videoStorageKey: text('video_storage_key'),
     videoDurationSeconds: integer('video_duration_seconds'),
     topic: text('topic').notNull().default('Career Growth'),
     postType: text('post_type').notNull().default('update'), // 'update' | 'achievement' | 'article' | 'repost'
-    repostOfId: integer('repost_of_id'),
+    repostOfId: integer('repost_of_id').references((): AnyPgColumn => posts.id, {
+      onDelete: 'set null',
+    }),
     visibility: text('visibility').notNull().default('public'), // 'public' | 'connections'
     moderationStatus: text('moderation_status').notNull().default('approved'), // 'approved' | 'flagged' | 'removed'
     viewsCount: integer('views_count').notNull().default(0),
@@ -213,8 +245,13 @@ export const posts = pgTable(
   },
   (table) => [
     index('posts_author_idx').on(table.authorId),
+    index('posts_org_idx').on(table.organizationId),
     index('posts_created_idx').on(table.createdAt),
     index('posts_moderation_idx').on(table.moderationStatus),
+    index('posts_topic_idx').on(table.topic),
+    check('posts_post_type_check', sql`${table.postType} in ('update', 'achievement', 'article', 'repost')`),
+    check('posts_visibility_check', sql`${table.visibility} in ('public', 'connections')`),
+    check('posts_moderation_check', sql`${table.moderationStatus} in ('approved', 'flagged', 'removed')`),
   ]
 );
 
@@ -228,10 +265,17 @@ export const postReactions = pgTable(
     userId: integer('user_id')
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
-    type: text('type').notNull().default('like'), // 'like' | 'celebrate' | 'insightful'
+    type: text('type').notNull().default('like'), // 'like' | 'love' | 'celebrate' | 'support' | 'insightful' | 'funny' | 'dislike' | 'hate'
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('post_reaction_unique_idx').on(table.postId, table.userId)]
+  (table) => [
+    uniqueIndex('post_reaction_unique_idx').on(table.postId, table.userId),
+    index('post_reactions_user_idx').on(table.userId),
+    check(
+      'post_reactions_type_check',
+      sql`${table.type} in ('like', 'love', 'celebrate', 'support', 'insightful', 'funny', 'dislike', 'hate')`
+    ),
+  ]
 );
 
 export const savedPosts = pgTable(
@@ -246,7 +290,10 @@ export const savedPosts = pgTable(
       .notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('saved_post_unique_idx').on(table.postId, table.userId)]
+  (table) => [
+    uniqueIndex('saved_post_unique_idx').on(table.postId, table.userId),
+    index('saved_posts_user_idx').on(table.userId),
+  ]
 );
 
 export const postAnalyticsEvents = pgTable(
@@ -265,6 +312,7 @@ export const postAnalyticsEvents = pgTable(
   (table) => [
     index('post_analytics_post_idx').on(table.postId),
     index('post_analytics_user_post_idx').on(table.postId, table.userId, table.eventType),
+    check('post_analytics_event_type_check', sql`${table.eventType} in ('view', 'click')`),
   ]
 );
 
@@ -278,13 +326,19 @@ export const comments = pgTable(
     authorId: integer('author_id')
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
-    parentId: integer('parent_id'),
+    parentId: integer('parent_id').references((): AnyPgColumn => comments.id, {
+      onDelete: 'cascade',
+    }),
     content: text('content').notNull(),
     moderationStatus: text('moderation_status').notNull().default('approved'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('comments_post_idx').on(table.postId)]
+  (table) => [
+    index('comments_post_idx').on(table.postId),
+    index('comments_author_idx').on(table.authorId),
+    check('comments_moderation_check', sql`${table.moderationStatus} in ('approved', 'flagged', 'removed')`),
+  ]
 );
 
 export const commentReactions = pgTable(
@@ -319,6 +373,8 @@ export const connections = pgTable(
   (table) => [
     uniqueIndex('connections_pair_unique_idx').on(table.requesterId, table.recipientId),
     index('connections_recipient_idx').on(table.recipientId),
+    check('connections_no_self_check', sql`${table.requesterId} <> ${table.recipientId}`),
+    check('connections_status_check', sql`${table.status} in ('pending', 'accepted', 'rejected')`),
   ]
 );
 
@@ -334,7 +390,11 @@ export const follows = pgTable(
       .notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('follows_pair_unique_idx').on(table.followerId, table.followingId)]
+  (table) => [
+    uniqueIndex('follows_pair_unique_idx').on(table.followerId, table.followingId),
+    index('follows_following_idx').on(table.followingId),
+    check('follows_no_self_check', sql`${table.followerId} <> ${table.followingId}`),
+  ]
 );
 
 export const blocks = pgTable(
@@ -350,7 +410,28 @@ export const blocks = pgTable(
     reason: text('reason'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('blocks_pair_unique_idx').on(table.blockerId, table.blockedId)]
+  (table) => [
+    uniqueIndex('blocks_pair_unique_idx').on(table.blockerId, table.blockedId),
+    index('blocks_blocked_idx').on(table.blockedId),
+    check('blocks_no_self_check', sql`${table.blockerId} <> ${table.blockedId}`),
+  ]
+);
+
+export const trendingKeywords = pgTable(
+  'trending_keywords',
+  {
+    id: serial('id').primaryKey(),
+    keyword: text('keyword').notNull(),
+    category: text('category').notNull().default('search'),
+    count: integer('count').notNull().default(1),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('trending_keyword_cat_unique_idx').on(sql`lower(${table.keyword})`, table.category),
+    index('trending_keywords_count_idx').on(table.category, table.count),
+    check('trending_keywords_count_check', sql`${table.count} >= 1`),
+  ]
 );
 
 // ============================================================================
@@ -364,9 +445,7 @@ export const jobs = pgTable(
     organizationId: integer('organization_id')
       .references(() => organizations.id, { onDelete: 'cascade' })
       .notNull(),
-    postedById: integer('posted_by_id')
-      .references(() => users.id)
-      .notNull(),
+    postedById: integer('posted_by_id').references(() => users.id, { onDelete: 'set null' }),
     title: text('title').notNull(),
     department: text('department').notNull().default('General'),
     description: text('description').notNull(),
@@ -385,7 +464,21 @@ export const jobs = pgTable(
   (table) => [
     index('jobs_org_idx').on(table.organizationId),
     index('jobs_status_idx').on(table.status),
+    index('jobs_status_created_idx').on(table.status, table.createdAt),
     index('jobs_country_idx').on(table.country),
+    check('jobs_work_arrangement_check', sql`${table.workArrangement} in ('remote', 'hybrid', 'onsite')`),
+    check(
+      'jobs_employment_type_check',
+      sql`${table.employmentType} in ('full-time', 'part-time', 'contract', 'internship')`
+    ),
+    check(
+      'jobs_experience_level_check',
+      sql`${table.experienceLevel} in ('entry', 'mid', 'senior', 'executive')`
+    ),
+    check(
+      'jobs_status_check',
+      sql`${table.status} in ('draft', 'published', 'paused', 'closed', 'archived', 'moderated')`
+    ),
   ]
 );
 
@@ -401,7 +494,10 @@ export const savedJobs = pgTable(
       .notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('saved_job_unique_idx').on(table.jobId, table.userId)]
+  (table) => [
+    uniqueIndex('saved_job_unique_idx').on(table.jobId, table.userId),
+    index('saved_jobs_user_idx').on(table.userId),
+  ]
 );
 
 // ============================================================================
@@ -419,10 +515,12 @@ export const cvDocuments = pgTable(
     fileName: text('file_name').notNull(),
     mimeType: text('mime_type').notNull(),
     fileSize: integer('file_size').notNull(),
+    storageBucket: text('storage_bucket').notNull().default('cvs'),
     storageKey: text('storage_key').notNull().default(''),
     extractedText: text('extracted_text').notNull().default(''),
     isPrimary: boolean('is_primary').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
   (table) => [index('cv_docs_user_idx').on(table.userId)]
 );
@@ -481,7 +579,10 @@ export const cvAnalyses = pgTable(
     matchNotes: text('match_notes').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('cv_analyses_user_idx').on(table.userId)]
+  (table) => [
+    index('cv_analyses_user_idx').on(table.userId),
+    check('cv_analyses_score_check', sql`${table.matchScore} >= 0 AND ${table.matchScore} <= 100`),
+  ]
 );
 
 export const aiDocuments = pgTable(
@@ -555,7 +656,10 @@ export const coachMessages = pgTable(
     suggestedPrompts: jsonb('suggested_prompts').$type<string[]>().notNull().default([]),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('coach_messages_thread_idx').on(table.threadId, table.createdAt)]
+  (table) => [
+    index('coach_messages_thread_idx').on(table.threadId, table.createdAt),
+    check('coach_messages_role_check', sql`${table.role} in ('user', 'assistant')`),
+  ]
 );
 
 export const storedFiles = pgTable(
@@ -563,7 +667,7 @@ export const storedFiles = pgTable(
   {
     id: serial('id').primaryKey(),
     storageKey: text('storage_key').notNull().unique(),
-    scope: text('scope').notNull().default('cv'), // 'cv' | 'video'
+    scope: text('scope').notNull().default('cv'), // 'cv' | 'video' | 'image'
     mimeType: text('mime_type').notNull().default('application/octet-stream'),
     byteSize: integer('byte_size').notNull().default(0),
     dataBase64: text('data_base64').notNull(),
@@ -587,7 +691,10 @@ export const aiInterviewSessions = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('ai_interview_user_idx').on(table.userId)]
+  (table) => [
+    index('ai_interview_user_idx').on(table.userId),
+    check('ai_interview_status_check', sql`${table.status} in ('active', 'completed')`),
+  ]
 );
 
 export const aiUsageEvents = pgTable(
@@ -598,6 +705,7 @@ export const aiUsageEvents = pgTable(
       .references(() => users.id, { onDelete: 'cascade' })
       .notNull(),
     feature: text('feature').notNull(),
+    metadata: jsonb('metadata').$type<Record<string, unknown>>().notNull().default({}),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
   (table) => [index('ai_usage_user_created_idx').on(table.userId, table.createdAt)]
@@ -616,6 +724,12 @@ export const jobApplications = pgTable(
     cvDocumentId: integer('cv_document_id').references(() => cvDocuments.id, {
       onDelete: 'set null',
     }),
+    // Immutable historical snapshot preserved even if candidate edits or deletes their CV later
+    cvTitle: text('cv_title'),
+    cvFileName: text('cv_file_name'),
+    cvMimeType: text('cv_mime_type'),
+    cvStorageKey: text('cv_storage_key'),
+    cvExtractedText: text('cv_extracted_text'),
     coverLetter: text('cover_letter').notNull().default(''),
     stage: text('stage').notNull().default('submitted'), // 'submitted' | 'screening' | 'shortlisted' | 'interview' | 'offer' | 'hired' | 'rejected' | 'withdrawn'
     employerNotes: text('employer_notes').notNull().default(''),
@@ -625,6 +739,11 @@ export const jobApplications = pgTable(
   (table) => [
     uniqueIndex('job_application_unique_idx').on(table.jobId, table.applicantId),
     index('job_applications_applicant_idx').on(table.applicantId),
+    index('job_applications_job_stage_idx').on(table.jobId, table.stage),
+    check(
+      'job_applications_stage_check',
+      sql`${table.stage} in ('submitted', 'screening', 'shortlisted', 'interview', 'offer', 'hired', 'rejected', 'withdrawn')`
+    ),
   ]
 );
 
@@ -668,6 +787,9 @@ export const interviews = pgTable(
   (table) => [
     index('interviews_org_idx').on(table.organizationId),
     index('interviews_app_idx').on(table.applicationId),
+    check('interviews_type_check', sql`${table.interviewType} in ('video', 'in_person', 'phone')`),
+    check('interviews_status_check', sql`${table.status} in ('scheduled', 'completed', 'cancelled')`),
+    check('interviews_outcome_check', sql`${table.outcome} in ('pending', 'pass', 'hold', 'reject')`),
   ]
 );
 
@@ -700,7 +822,10 @@ export const talentPoolMembers = pgTable(
     notes: text('notes').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [uniqueIndex('talent_pool_member_unique_idx').on(table.poolId, table.userId)]
+  (table) => [
+    uniqueIndex('talent_pool_member_unique_idx').on(table.poolId, table.userId),
+    index('talent_pool_members_user_idx').on(table.userId),
+  ]
 );
 
 // ============================================================================
@@ -766,7 +891,10 @@ export const notifications = pgTable(
     read: boolean('read').notNull().default(false),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('notifications_user_read_idx').on(table.userId, table.read)]
+  (table) => [
+    index('notifications_user_read_idx').on(table.userId, table.read),
+    index('notifications_user_created_idx').on(table.userId, table.createdAt),
+  ]
 );
 
 // ============================================================================
@@ -792,7 +920,14 @@ export const reports = pgTable(
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
   },
-  (table) => [index('reports_status_idx').on(table.status)]
+  (table) => [
+    index('reports_status_idx').on(table.status),
+    check(
+      'reports_target_type_check',
+      sql`${table.targetType} in ('post', 'comment', 'user', 'job', 'organization', 'message')`
+    ),
+    check('reports_status_check', sql`${table.status} in ('open', 'resolved', 'dismissed')`),
+  ]
 );
 
 export const auditEvents = pgTable(
@@ -807,7 +942,10 @@ export const auditEvents = pgTable(
     ipAddress: text('ip_address').notNull().default(''),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (table) => [index('audit_created_idx').on(table.createdAt)]
+  (table) => [
+    index('audit_created_idx').on(table.createdAt),
+    index('audit_actor_idx').on(table.actorId),
+  ]
 );
 
 // ============================================================================
@@ -820,6 +958,9 @@ export const usersRelations = relations(users, ({ one, many }) => ({
   posts: many(posts),
   organizationMemberships: many(organizationMembers),
   notifications: many(notifications),
+  cvDocuments: many(cvDocuments),
+  applications: many(jobApplications),
+  coachThreads: many(coachThreads),
 }));
 
 export const profilesRelations = relations(profiles, ({ one }) => ({
@@ -830,6 +971,8 @@ export const organizationsRelations = relations(organizations, ({ one, many }) =
   creator: one(users, { fields: [organizations.createdById], references: [users.id] }),
   members: many(organizationMembers),
   jobs: many(jobs),
+  interviews: many(interviews),
+  talentPools: many(talentPools),
 }));
 
 export const organizationMembersRelations = relations(organizationMembers, ({ one }) => ({
@@ -846,6 +989,7 @@ export const postsRelations = relations(posts, ({ one, many }) => ({
     fields: [posts.organizationId],
     references: [organizations.id],
   }),
+  repostOf: one(posts, { fields: [posts.repostOfId], references: [posts.id] }),
   reactions: many(postReactions),
   comments: many(comments),
 }));
@@ -853,6 +997,7 @@ export const postsRelations = relations(posts, ({ one, many }) => ({
 export const commentsRelations = relations(comments, ({ one, many }) => ({
   post: one(posts, { fields: [comments.postId], references: [posts.id] }),
   author: one(users, { fields: [comments.authorId], references: [users.id] }),
+  parent: one(comments, { fields: [comments.parentId], references: [comments.id] }),
   reactions: many(commentReactions),
 }));
 
@@ -863,4 +1008,100 @@ export const jobsRelations = relations(jobs, ({ one, many }) => ({
   }),
   postedBy: one(users, { fields: [jobs.postedById], references: [users.id] }),
   applications: many(jobApplications),
+}));
+
+export const jobApplicationsRelations = relations(jobApplications, ({ one, many }) => ({
+  job: one(jobs, { fields: [jobApplications.jobId], references: [jobs.id] }),
+  applicant: one(users, { fields: [jobApplications.applicantId], references: [users.id] }),
+  cvDocument: one(cvDocuments, {
+    fields: [jobApplications.cvDocumentId],
+    references: [cvDocuments.id],
+  }),
+  history: many(applicationHistory),
+  interviews: many(interviews),
+}));
+
+export const applicationHistoryRelations = relations(applicationHistory, ({ one }) => ({
+  application: one(jobApplications, {
+    fields: [applicationHistory.applicationId],
+    references: [jobApplications.id],
+  }),
+  changedBy: one(users, { fields: [applicationHistory.changedById], references: [users.id] }),
+}));
+
+export const interviewsRelations = relations(interviews, ({ one }) => ({
+  organization: one(organizations, {
+    fields: [interviews.organizationId],
+    references: [organizations.id],
+  }),
+  application: one(jobApplications, {
+    fields: [interviews.applicationId],
+    references: [jobApplications.id],
+  }),
+  scheduledBy: one(users, { fields: [interviews.scheduledById], references: [users.id] }),
+}));
+
+export const talentPoolsRelations = relations(talentPools, ({ one, many }) => ({
+  organization: one(organizations, {
+    fields: [talentPools.organizationId],
+    references: [organizations.id],
+  }),
+  creator: one(users, { fields: [talentPools.createdById], references: [users.id] }),
+  members: many(talentPoolMembers),
+}));
+
+export const talentPoolMembersRelations = relations(talentPoolMembers, ({ one }) => ({
+  pool: one(talentPools, { fields: [talentPoolMembers.poolId], references: [talentPools.id] }),
+  user: one(users, { fields: [talentPoolMembers.userId], references: [users.id] }),
+  addedBy: one(users, { fields: [talentPoolMembers.addedById], references: [users.id] }),
+}));
+
+export const cvDocumentsRelations = relations(cvDocuments, ({ one }) => ({
+  user: one(users, { fields: [cvDocuments.userId], references: [users.id] }),
+}));
+
+export const coachThreadsRelations = relations(coachThreads, ({ one, many }) => ({
+  user: one(users, { fields: [coachThreads.userId], references: [users.id] }),
+  job: one(jobs, { fields: [coachThreads.jobId], references: [jobs.id] }),
+  cvDocument: one(cvDocuments, {
+    fields: [coachThreads.cvDocumentId],
+    references: [cvDocuments.id],
+  }),
+  messages: many(coachMessages),
+}));
+
+export const coachMessagesRelations = relations(coachMessages, ({ one }) => ({
+  thread: one(coachThreads, { fields: [coachMessages.threadId], references: [coachThreads.id] }),
+  user: one(users, { fields: [coachMessages.userId], references: [users.id] }),
+}));
+
+export const conversationsRelations = relations(conversations, ({ many }) => ({
+  members: many(conversationMembers),
+  messages: many(messages),
+}));
+
+export const conversationMembersRelations = relations(conversationMembers, ({ one }) => ({
+  conversation: one(conversations, {
+    fields: [conversationMembers.conversationId],
+    references: [conversations.id],
+  }),
+  user: one(users, { fields: [conversationMembers.userId], references: [users.id] }),
+}));
+
+export const messagesRelations = relations(messages, ({ one }) => ({
+  conversation: one(conversations, {
+    fields: [messages.conversationId],
+    references: [conversations.id],
+  }),
+  sender: one(users, { fields: [messages.senderId], references: [users.id] }),
+}));
+
+export const notificationsRelations = relations(notifications, ({ one }) => ({
+  user: one(users, { fields: [notifications.userId], references: [users.id] }),
+  actor: one(users, { fields: [notifications.actorId], references: [users.id] }),
+}));
+
+export const reportsRelations = relations(reports, ({ one }) => ({
+  reporter: one(users, { fields: [reports.reporterId], references: [users.id] }),
+  reviewedBy: one(users, { fields: [reports.reviewedById], references: [users.id] }),
 }));

@@ -6,7 +6,10 @@ export type AppTab =
   | 'messages'
   | 'notifications'
   | 'profile'
-  | 'employers';
+  | 'employers'
+  | 'admin';
+
+export type AccountType = 'professional' | 'student' | 'recruiter' | 'company_admin';
 
 export type ReactionType =
   | 'like'
@@ -61,6 +64,7 @@ export interface UserAccount {
   email: string;
   fullName: string;
   role: 'user' | 'moderator' | 'admin' | 'superadmin';
+  accountType?: AccountType;
   status: 'active' | 'suspended';
   mfaEnabled: boolean;
   emailVerified: boolean;

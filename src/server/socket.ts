@@ -1,9 +1,9 @@
 import { Server as HttpServer } from 'http';
 import { Server as SocketIOServer } from 'socket.io';
 import { and, eq } from 'drizzle-orm';
-import { adminAuth } from '../lib/firebase-admin.ts';
-import { db, runQuery } from '../db/index.ts';
-import { conversationMembers, users } from '../db/schema.ts';
+import { db, getDatabaseConnectionInfo } from '../db/index.ts';
+import { conversationMembers, organizationMembers } from '../db/schema.ts';
+import { resolveOrSyncDbUser, verifyBearerToken } from './middleware/auth.ts';
 
 let ioInstance: SocketIOServer | null = null;
 
@@ -26,19 +26,25 @@ export function initializeSocketServer(httpServer: HttpServer, allowedOrigins: s
         return next(new Error('Authentication token required'));
       }
 
-      const decoded = await adminAuth.verifyIdToken(token);
-      const userRows = await runQuery('socket.findUser', () =>
-        db.select().from(users).where(eq(users.uid, decoded.uid)).limit(1)
-      );
-      if (!userRows[0] || userRows[0].status === 'suspended') {
-        return next(new Error('Account unavailable'));
+      const identity = await verifyBearerToken(token);
+      const dbUser = await resolveOrSyncDbUser(identity);
+      if (dbUser.status !== 'active') {
+        return next(new Error('Account suspended'));
       }
 
-      socket.data.userId = userRows[0].id;
-      socket.data.uid = decoded.uid;
+      socket.data.userId = dbUser.id;
+      socket.data.uid = dbUser.uid;
       next();
     } catch (err) {
-      console.error('Socket auth error:', err);
+      const code =
+        typeof err === 'object' && err && 'code' in err ? String((err as { code?: string }).code) : '';
+      if (code === 'auth/id-token-expired' || code === 'TOKEN_EXPIRED') {
+        return next(new Error('TOKEN_EXPIRED'));
+      }
+      console.warn(
+        'Socket auth rejected:',
+        code || (err instanceof Error ? err.message : 'unknown error')
+      );
       next(new Error('Invalid authentication token'));
     }
   });
@@ -47,30 +53,38 @@ export function initializeSocketServer(httpServer: HttpServer, allowedOrigins: s
     const userId = socket.data.userId as number;
     socket.join(`user:${userId}`);
 
-    socket.on('conversation:join', async (conversationId: number, ack?: (ok: boolean) => void) => {
-      if (!Number.isInteger(conversationId) || conversationId <= 0) {
-        ack?.(false);
-        return;
+    socket.on(
+      'conversation:join',
+      async (conversationId: number, ack?: (ok: boolean) => void) => {
+        if (!Number.isInteger(conversationId) || conversationId <= 0) {
+          ack?.(false);
+          return;
+        }
+        if (getDatabaseConnectionInfo().mode === 'database_url') {
+          try {
+            const [member] = await db
+              .select({ id: conversationMembers.id })
+              .from(conversationMembers)
+              .where(
+                and(
+                  eq(conversationMembers.conversationId, conversationId),
+                  eq(conversationMembers.userId, userId)
+                )
+              )
+              .limit(1);
+            if (!member) {
+              ack?.(false);
+              return;
+            }
+          } catch {
+            ack?.(false);
+            return;
+          }
+        }
+        socket.join(`conversation:${conversationId}`);
+        ack?.(true);
       }
-      const member = await runQuery('socket.verifyConvMember', () =>
-        db
-          .select()
-          .from(conversationMembers)
-          .where(
-            and(
-              eq(conversationMembers.conversationId, conversationId),
-              eq(conversationMembers.userId, userId)
-            )
-          )
-          .limit(1)
-      );
-      if (!member[0]) {
-        ack?.(false);
-        return;
-      }
-      socket.join(`conversation:${conversationId}`);
-      ack?.(true);
-    });
+    );
 
     socket.on('conversation:leave', (conversationId: number) => {
       if (Number.isInteger(conversationId) && conversationId > 0) {
@@ -84,29 +98,60 @@ export function initializeSocketServer(httpServer: HttpServer, allowedOrigins: s
         const conversationId = Number(payload?.conversationId);
         if (!Number.isInteger(conversationId) || conversationId <= 0) return;
 
-        const members = await runQuery('socket.typingMembers', () =>
-          db
-            .select({ userId: conversationMembers.userId })
-            .from(conversationMembers)
-            .where(eq(conversationMembers.conversationId, conversationId))
-        );
-        if (!members.some((m) => m.userId === userId)) return;
-
         const room = `conversation:${conversationId}`;
         if (!socket.rooms.has(room)) {
+          if (getDatabaseConnectionInfo().mode === 'database_url') {
+            const [member] = await db
+              .select({ id: conversationMembers.id })
+              .from(conversationMembers)
+              .where(
+                and(
+                  eq(conversationMembers.conversationId, conversationId),
+                  eq(conversationMembers.userId, userId)
+                )
+              )
+              .limit(1)
+              .catch(() => []);
+            if (!member) return;
+          }
           socket.join(room);
         }
 
-        const eventPayload = {
+        socket.to(room).emit('conversation:typing', {
           conversationId,
           userId,
           isTyping: Boolean(payload?.isTyping),
-        };
-        for (const m of members) {
-          if (m.userId !== userId) {
-            ioInstance?.to(`user:${m.userId}`).emit('conversation:typing', eventPayload);
+        });
+      }
+    );
+
+    socket.on(
+      'organization:join',
+      async (organizationId: number, ack?: (ok: boolean) => void) => {
+        if (!Number.isInteger(organizationId) || organizationId <= 0) {
+          ack?.(false);
+          return;
+        }
+        if (getDatabaseConnectionInfo().mode === 'database_url') {
+          const [member] = await db
+            .select({ id: organizationMembers.id })
+            .from(organizationMembers)
+            .where(
+              and(
+                eq(organizationMembers.organizationId, organizationId),
+                eq(organizationMembers.userId, userId),
+                eq(organizationMembers.status, 'active')
+              )
+            )
+            .limit(1)
+            .catch(() => []);
+          if (!member) {
+            ack?.(false);
+            return;
           }
         }
+        socket.join(`org:${organizationId}`);
+        ack?.(true);
       }
     );
   });
@@ -120,6 +165,10 @@ export function emitToUser(userId: number, event: string, payload: unknown) {
 
 export function emitToConversation(conversationId: number, event: string, payload: unknown) {
   ioInstance?.to(`conversation:${conversationId}`).emit(event, payload);
+}
+
+export function emitToOrganization(organizationId: number, event: string, payload: unknown) {
+  ioInstance?.to(`org:${organizationId}`).emit(event, payload);
 }
 
 export function emitToAll(event: string, payload: unknown) {

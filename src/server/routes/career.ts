@@ -2,15 +2,14 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { NextFunction, Response, Router } from 'express';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import multer from 'multer';
 import mammoth from 'mammoth';
-import { asc, and, desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { db, runQuery } from '../../db/index.ts';
+import { db, getDatabaseConnectionInfo } from '../../db/index.ts';
 import {
   aiDocuments,
   aiInterviewSessions,
-  CoachActionStep,
   coachMessages,
   coachThreads,
   cvAnalyses,
@@ -21,13 +20,8 @@ import {
   organizations,
   profiles,
 } from '../../db/schema.ts';
+import { nextNumericId } from '../../shared/ids.ts';
 import { AuthRequest, requireAuth } from '../middleware/auth.ts';
-import { getClientIp, recordAuditEvent } from '../services/audit.ts';
-import {
-  hydrateStoredFileToDisk,
-  persistStoredFile,
-  removeStoredFile,
-} from '../services/fileStore.ts';
 import {
   analyzeCvJobMatchWithGemini,
   coachJobSeekerWithGemini,
@@ -40,7 +34,13 @@ import {
   getAiFairUseStats,
   withAiConcurrencyLock,
 } from '../services/gemini.ts';
-import { enforceCvVaultQuota } from '../services/limits.ts';
+import {
+  buildUserStorageKey,
+  downloadPrivateObject,
+  removePrivateObject,
+  STORAGE_BUCKETS,
+  uploadPrivateObject,
+} from '../services/supabaseStorage.ts';
 
 const router = Router();
 
@@ -82,6 +82,10 @@ const uploadCv = multer({
   },
 });
 
+function isPostgresActive(): boolean {
+  return getDatabaseConnectionInfo().mode === 'database_url';
+}
+
 function handleCvUploadMiddleware(req: AuthRequest, res: Response, next: NextFunction) {
   uploadCv.single('file')(req, res, (err: unknown) => {
     if (!err) return next();
@@ -94,60 +98,107 @@ function handleCvUploadMiddleware(req: AuthRequest, res: Response, next: NextFun
   });
 }
 
-function safeRemoveCvFile(storageKey: string) {
-  if (!storageKey) return;
+function safeRemoveTempCvFile(filePath: string) {
+  if (!filePath) return;
   try {
-    const resolved = path.resolve(CV_UPLOAD_DIR, path.basename(storageKey));
-    if (resolved.startsWith(CV_UPLOAD_DIR + path.sep) && fs.existsSync(resolved)) {
-      fs.unlinkSync(resolved);
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
     }
   } catch {
     // ignore cleanup failure
   }
 }
 
-async function resolveUserCvText(userId: number, cvDocumentId?: number | null) {
-  if (cvDocumentId) {
-    const [cv] = await runQuery('career.findSpecificCv', () =>
-      db
-        .select()
-        .from(cvDocuments)
-        .where(and(eq(cvDocuments.id, cvDocumentId), eq(cvDocuments.userId, userId)))
-        .limit(1)
-    );
-    return cv ?? null;
-  }
+async function extractTextFromBuffer(
+  buffer: Buffer,
+  fileName: string,
+  mimeType: string
+): Promise<string> {
+  const ext = path.extname(fileName).toLowerCase();
+  const mime = mimeType.toLowerCase();
 
-  const rows = await runQuery('career.findPrimaryCv', () =>
-    db
-      .select()
-      .from(cvDocuments)
-      .where(eq(cvDocuments.userId, userId))
-      .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt))
-      .limit(1)
-  );
-  return rows[0] ?? null;
+  if (ext === '.docx' || mime.includes('wordprocessingml')) {
+    const result = await mammoth.extractRawText({ buffer });
+    return (result.value || '').trim();
+  }
+  if (ext === '.txt' || ext === '.md' || mime.startsWith('text/')) {
+    return buffer.toString('utf8').trim();
+  }
+  return await extractTextFromPdfWithGemini(buffer);
 }
 
-// ============================================================================
-// CV DOCUMENT VAULT (Upload, List, Primary, Download, Delete)
-// ============================================================================
+router.get('/fair-use', requireAuth, async (req: AuthRequest, res) => {
+  const fairUse = await getAiFairUseStats(req.dbUser!.id);
+  res.json({ fairUse });
+});
 
 router.get('/cvs', requireAuth, async (req: AuthRequest, res) => {
-  const rows = await runQuery('career.listCvs', () =>
-    db
-      .select()
-      .from(cvDocuments)
-      .where(eq(cvDocuments.userId, req.dbUser!.id))
-      .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt))
-  );
+  if (!isPostgresActive()) {
+    return res.json({ cvs: [] });
+  }
+
+  const rows = await db
+    .select()
+    .from(cvDocuments)
+    .where(eq(cvDocuments.userId, req.dbUser!.id))
+    .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt));
 
   res.json({
-    cvs: rows.map(({ storageKey, ...rest }) => ({
-      ...rest,
-      hasFile: Boolean(storageKey),
+    cvs: rows.map((c) => ({
+      id: c.id,
+      userId: c.userId,
+      title: c.title,
+      fileName: c.fileName,
+      mimeType: c.mimeType,
+      fileSize: c.fileSize,
+      extractedText: c.extractedText,
+      isPrimary: c.isPrimary,
+      hasFile: Boolean(c.storageKey || c.extractedText),
+      createdAt: c.createdAt.toISOString(),
     })),
   });
+});
+
+router.post('/cvs/extract', requireAuth, handleCvUploadMiddleware, async (req: AuthRequest, res) => {
+  const file = req.file;
+  if (!file) {
+    return res.status(400).json({ error: 'Please choose a PDF, DOCX, or TXT CV file to upload.' });
+  }
+  const ext = path.extname(file.originalname || file.filename).toLowerCase();
+
+  try {
+    const buffer = await fs.promises.readFile(file.path);
+    const extractedText = await extractTextFromBuffer(
+      buffer,
+      file.originalname || file.filename,
+      file.mimetype || ''
+    );
+    safeRemoveTempCvFile(file.path);
+
+    if (!extractedText || extractedText.length < 15) {
+      return res.status(400).json({
+        error:
+          'Could not extract readable text from this file. Please upload a text-based PDF, DOCX, or TXT CV.',
+      });
+    }
+
+    const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const defaultTitle = path.basename(file.originalname || 'Resume', ext).slice(0, 120) || 'My CV';
+
+    res.status(200).json({
+      title: (rawTitle || defaultTitle).slice(0, 160),
+      fileName: path.basename(file.originalname || file.filename).slice(0, 240),
+      mimeType: (file.mimetype || 'application/octet-stream').slice(0, 120),
+      fileSize: file.size,
+      extractedText: extractedText.slice(0, 60000),
+    });
+  } catch (error: unknown) {
+    safeRemoveTempCvFile(file.path);
+    const errObj = error as Error & { status?: number };
+    res.status(errObj.status || 500).json({
+      error: errObj.message || 'Unable to process and extract text from this CV file right now.',
+    });
+  }
 });
 
 router.post('/cvs/upload', requireAuth, handleCvUploadMiddleware, async (req: AuthRequest, res) => {
@@ -155,336 +206,625 @@ router.post('/cvs/upload', requireAuth, handleCvUploadMiddleware, async (req: Au
   if (!file) {
     return res.status(400).json({ error: 'Please choose a PDF, DOCX, or TXT CV file to upload.' });
   }
-
-  const userId = req.dbUser!.id;
-  const ext = path.extname(file.originalname || file.filename).toLowerCase();
-  const mime = (file.mimetype || '').toLowerCase();
+  const ext = path.extname(file.originalname || file.filename).toLowerCase() || '.pdf';
+  const safeFileName = path.basename(file.originalname || file.filename).slice(0, 240);
+  const mimeType = (file.mimetype || 'application/octet-stream').slice(0, 120);
 
   try {
-    await enforceCvVaultQuota(userId, file.size);
-
     const buffer = await fs.promises.readFile(file.path);
-    let extractedText = '';
-
-    if (ext === '.docx' || mime.includes('wordprocessingml')) {
-      const result = await mammoth.extractRawText({ buffer });
-      extractedText = (result.value || '').trim();
-    } else if (ext === '.txt' || ext === '.md' || mime.startsWith('text/')) {
-      extractedText = buffer.toString('utf8').trim();
-    } else {
-      // PDF extraction via Gemini document understanding
-      extractedText = await extractTextFromPdfWithGemini(buffer);
-    }
+    const extractedText = await extractTextFromBuffer(buffer, safeFileName, mimeType);
+    safeRemoveTempCvFile(file.path);
 
     if (!extractedText || extractedText.length < 15) {
-      safeRemoveCvFile(file.filename);
       return res.status(400).json({
         error:
           'Could not extract readable text from this file. Please upload a text-based PDF, DOCX, or TXT CV.',
       });
     }
 
-    const existingCvs = await runQuery('career.existingCvCount', () =>
-      db.select({ id: cvDocuments.id }).from(cvDocuments).where(eq(cvDocuments.userId, userId))
-    );
-
-    const makePrimary = existingCvs.length === 0 || req.body?.isPrimary === 'true';
-    if (makePrimary && existingCvs.length > 0) {
-      await runQuery('career.clearPrimaryCv', () =>
-        db.update(cvDocuments).set({ isPrimary: false }).where(eq(cvDocuments.userId, userId))
-      );
-    }
-
     const rawTitle = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
     const defaultTitle = path.basename(file.originalname || 'Resume', ext).slice(0, 120) || 'My CV';
+    const title = (rawTitle || defaultTitle).slice(0, 160);
+    const userId = req.dbUser!.id;
+    const isPrimaryFlag = req.body?.isPrimary === 'true';
 
-    await persistStoredFile({
-      storageKey: file.filename,
-      scope: 'cv',
-      mimeType: file.mimetype || 'application/octet-stream',
+    if (!isPostgresActive()) {
+      return res.status(201).json({
+        cv: {
+          id: nextNumericId(),
+          userId,
+          title,
+          fileName: safeFileName,
+          mimeType,
+          fileSize: file.size,
+          extractedText: extractedText.slice(0, 60000),
+          isPrimary: isPrimaryFlag,
+          hasFile: false,
+          createdAt: new Date().toISOString(),
+        },
+      });
+    }
+
+    const storageKey = buildUserStorageKey(userId, safeFileName, ext);
+    await uploadPrivateObject({
+      bucket: STORAGE_BUCKETS.CVS,
+      storageKey,
       buffer,
+      mimeType,
     });
 
-    const [created] = await runQuery('career.insertCv', () =>
-      db
+    const existingCount = await db
+      .select({ id: cvDocuments.id })
+      .from(cvDocuments)
+      .where(eq(cvDocuments.userId, userId));
+
+    const makePrimary = isPrimaryFlag || existingCount.length === 0;
+
+    const created = await db.transaction(async (tx) => {
+      if (makePrimary && existingCount.length > 0) {
+        await tx
+          .update(cvDocuments)
+          .set({ isPrimary: false, updatedAt: new Date() })
+          .where(eq(cvDocuments.userId, userId));
+      }
+
+      const [row] = await tx
         .insert(cvDocuments)
         .values({
           userId,
-          title: (rawTitle || defaultTitle).slice(0, 120),
-          fileName: path.basename(file.originalname || file.filename).slice(0, 200),
-          mimeType: file.mimetype || 'application/octet-stream',
+          title,
+          fileName: safeFileName,
+          mimeType,
           fileSize: file.size,
-          storageKey: file.filename,
-          extractedText: extractedText.slice(0, 40000),
+          storageBucket: STORAGE_BUCKETS.CVS,
+          storageKey,
+          extractedText: extractedText.slice(0, 60000),
           isPrimary: makePrimary,
         })
-        .returning()
-    );
-
-    await recordAuditEvent({
-      actorId: userId,
-      action: 'cv.uploaded',
-      targetType: 'cv_document',
-      targetId: created.id,
-      metadata: { fileName: created.fileName, fileSize: created.fileSize },
-      ipAddress: getClientIp(req),
+        .returning();
+      return row;
     });
 
-    const { storageKey: _hiddenKey, ...safeCv } = created;
     res.status(201).json({
       cv: {
-        ...safeCv,
+        id: created.id,
+        userId: created.userId,
+        title: created.title,
+        fileName: created.fileName,
+        mimeType: created.mimeType,
+        fileSize: created.fileSize,
+        extractedText: created.extractedText,
+        isPrimary: created.isPrimary,
         hasFile: true,
+        createdAt: created.createdAt.toISOString(),
       },
     });
   } catch (error: unknown) {
-    safeRemoveCvFile(file.filename);
-    console.error('CV upload/extraction error:', error);
+    safeRemoveTempCvFile(file.path);
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
-      error:
-        errObj.message || 'Unable to process and extract text from this CV file right now.',
+      error: errObj.message || 'Unable to process and extract text from this CV file right now.',
     });
   }
 });
 
 router.patch('/cvs/:id/primary', requireAuth, async (req: AuthRequest, res) => {
   const cvId = Number(req.params.id);
-  const userId = req.dbUser!.id;
   if (!Number.isInteger(cvId) || cvId <= 0) {
     return res.status(400).json({ error: 'Invalid CV ID' });
   }
+  if (!isPostgresActive()) {
+    return res.status(404).json({ error: 'CV document not found' });
+  }
 
-  const [target] = await runQuery('career.findCvPrimary', () =>
-    db
-      .select()
-      .from(cvDocuments)
-      .where(and(eq(cvDocuments.id, cvId), eq(cvDocuments.userId, userId)))
-      .limit(1)
-  );
+  const userId = req.dbUser!.id;
+  const [target] = await db
+    .select()
+    .from(cvDocuments)
+    .where(and(eq(cvDocuments.id, cvId), eq(cvDocuments.userId, userId)))
+    .limit(1);
   if (!target) {
     return res.status(404).json({ error: 'CV document not found' });
   }
 
-  await runQuery('career.unsetPrimaries', () =>
-    db.update(cvDocuments).set({ isPrimary: false }).where(eq(cvDocuments.userId, userId))
-  );
-  const [updated] = await runQuery('career.setPrimary', () =>
-    db.update(cvDocuments).set({ isPrimary: true }).where(eq(cvDocuments.id, cvId)).returning()
-  );
+  const updated = await db.transaction(async (tx) => {
+    await tx
+      .update(cvDocuments)
+      .set({ isPrimary: false, updatedAt: new Date() })
+      .where(eq(cvDocuments.userId, userId));
+    const [row] = await tx
+      .update(cvDocuments)
+      .set({ isPrimary: true, updatedAt: new Date() })
+      .where(eq(cvDocuments.id, cvId))
+      .returning();
+    return row;
+  });
 
-  const { storageKey, ...safeCv } = updated;
-  res.json({ cv: { ...safeCv, hasFile: Boolean(storageKey) } });
+  res.json({ cv: updated });
 });
 
 router.get('/cvs/:id/download', requireAuth, async (req: AuthRequest, res) => {
   const cvId = Number(req.params.id);
-  const userId = req.dbUser!.id;
   if (!Number.isInteger(cvId) || cvId <= 0) {
     return res.status(400).json({ error: 'Invalid CV ID' });
   }
-
-  const [cv] = await runQuery('career.findCvDownload', () =>
-    db.select().from(cvDocuments).where(eq(cvDocuments.id, cvId)).limit(1)
-  );
-  if (!cv) {
+  if (!isPostgresActive()) {
     return res.status(404).json({ error: 'CV document not found' });
   }
 
-  let authorized = cv.userId === userId;
-  if (!authorized) {
-    // Allow recruiters/hiring team members if the candidate submitted this CV to their org's job
-    const matchingApp = await runQuery('career.checkRecruiterCvAccess', () =>
-      db
-        .select({ appId: jobApplications.id })
+  const userId = req.dbUser!.id;
+  const isStaff = ['admin', 'superadmin'].includes(req.dbUser!.role);
+
+  const [cv] = await db.select().from(cvDocuments).where(eq(cvDocuments.id, cvId)).limit(1);
+
+  let fileName = '';
+  let mimeType = 'application/octet-stream';
+  let storageKey = '';
+  let extractedText = '';
+  let authorized = false;
+
+  if (cv) {
+    fileName = cv.fileName;
+    mimeType = cv.mimeType;
+    storageKey = cv.storageKey;
+    extractedText = cv.extractedText;
+
+    if (cv.userId === userId || isStaff) {
+      authorized = true;
+    } else {
+      const [orgMatch] = await db
+        .select({ id: jobApplications.id })
         .from(jobApplications)
-        .innerJoin(jobs, eq(jobApplications.jobId, jobs.id))
+        .innerJoin(jobs, eq(jobs.id, jobApplications.jobId))
         .innerJoin(
           organizationMembers,
-          eq(organizationMembers.organizationId, jobs.organizationId)
-        )
-        .where(
           and(
-            eq(jobApplications.cvDocumentId, cvId),
+            eq(organizationMembers.organizationId, jobs.organizationId),
             eq(organizationMembers.userId, userId),
             eq(organizationMembers.status, 'active')
           )
         )
-        .limit(1)
-    );
-    authorized = Boolean(matchingApp[0]);
-  }
+        .where(eq(jobApplications.cvDocumentId, cv.id))
+        .limit(1);
+      authorized = Boolean(orgMatch);
+    }
+  } else {
+    // Fallback to immutable job application snapshot if candidate later removed CV from vault
+    const [appRow] = await db
+      .select({ app: jobApplications, job: jobs })
+      .from(jobApplications)
+      .innerJoin(jobs, eq(jobs.id, jobApplications.jobId))
+      .where(eq(jobApplications.id, cvId))
+      .limit(1);
 
-  if (!authorized) {
-    return res.status(403).json({ error: 'You are not authorized to download this CV.' });
-  }
-
-  if (cv.storageKey) {
-    const hydrated = await hydrateStoredFileToDisk({
-      storageKey: cv.storageKey,
-      scope: 'cv',
-      diskDir: CV_UPLOAD_DIR,
-    });
-    if (hydrated && fs.existsSync(hydrated.filePath)) {
-      res.setHeader('Content-Type', cv.mimeType || hydrated.mimeType || 'application/octet-stream');
-      res.setHeader(
-        'Content-Disposition',
-        `attachment; filename="${cv.fileName.replace(/["\\]/g, '_')}"`
-      );
-      return fs.createReadStream(hydrated.filePath).pipe(res);
+    if (appRow) {
+      if (appRow.app.applicantId === userId || isStaff) {
+        authorized = true;
+      } else {
+        const [member] = await db
+          .select({ id: organizationMembers.id })
+          .from(organizationMembers)
+          .where(
+            and(
+              eq(organizationMembers.organizationId, appRow.job.organizationId),
+              eq(organizationMembers.userId, userId),
+              eq(organizationMembers.status, 'active')
+            )
+          )
+          .limit(1);
+        authorized = Boolean(member);
+      }
+      if (authorized) {
+        fileName = appRow.app.cvFileName || `application-${appRow.app.id}-cv.txt`;
+        mimeType = appRow.app.cvMimeType || 'text/plain; charset=utf-8';
+        storageKey = appRow.app.cvStorageKey || '';
+        extractedText = appRow.app.cvExtractedText || '';
+      }
     }
   }
 
-  // Fallback to extracted text download if binary file isn't stored
+  if (!authorized || (!fileName && !extractedText && !storageKey)) {
+    return res.status(404).json({ error: 'CV document not found' });
+  }
+
+  if (storageKey) {
+    const obj = await downloadPrivateObject({
+      bucket: STORAGE_BUCKETS.CVS,
+      storageKey,
+    }).catch(() => null);
+    if (obj) {
+      res.setHeader('Content-Type', obj.mimeType || mimeType);
+      res.setHeader('Content-Disposition', `attachment; filename="${path.basename(fileName)}"`);
+      res.setHeader('Content-Length', obj.buffer.byteLength);
+      return res.send(obj.buffer);
+    }
+  }
+
+  const baseName = fileName.replace(/\.(pdf|docx?|txt|md)$/i, '') || `cv-${cvId}`;
+  const textBuffer = Buffer.from(extractedText || '', 'utf8');
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-  res.setHeader(
-    'Content-Disposition',
-    `attachment; filename="${cv.title.replace(/[^a-zA-Z0-9._-]+/g, '_')}.txt"`
-  );
-  res.send(cv.extractedText || '');
+  res.setHeader('Content-Disposition', `attachment; filename="${baseName}.txt"`);
+  res.setHeader('Content-Length', textBuffer.byteLength);
+  res.send(textBuffer);
 });
 
 router.delete('/cvs/:id', requireAuth, async (req: AuthRequest, res) => {
   const cvId = Number(req.params.id);
-  const userId = req.dbUser!.id;
   if (!Number.isInteger(cvId) || cvId <= 0) {
     return res.status(400).json({ error: 'Invalid CV ID' });
   }
+  if (!isPostgresActive()) {
+    return res.status(404).json({ error: 'CV document not found' });
+  }
 
-  const [existing] = await runQuery('career.findCvDelete', () =>
-    db
-      .select()
-      .from(cvDocuments)
-      .where(and(eq(cvDocuments.id, cvId), eq(cvDocuments.userId, userId)))
-      .limit(1)
-  );
+  const [existing] = await db
+    .select()
+    .from(cvDocuments)
+    .where(and(eq(cvDocuments.id, cvId), eq(cvDocuments.userId, req.dbUser!.id)))
+    .limit(1);
   if (!existing) {
     return res.status(404).json({ error: 'CV document not found' });
   }
 
-  await runQuery('career.deleteCv', () =>
-    db.delete(cvDocuments).where(and(eq(cvDocuments.id, cvId), eq(cvDocuments.userId, userId)))
-  );
-  await removeStoredFile({ storageKey: existing.storageKey, diskDir: CV_UPLOAD_DIR });
+  if (existing.storageKey) {
+    void removePrivateObject({
+      bucket: STORAGE_BUCKETS.CVS,
+      storageKey: existing.storageKey,
+    });
+  }
 
+  await db.delete(cvDocuments).where(eq(cvDocuments.id, cvId));
   res.json({ deleted: true });
 });
 
-// ============================================================================
-// AI CAREER COACH OVERVIEW, JOB MATCHING, COVER NOTE & MOCK INTERVIEWS
-// ============================================================================
-
 router.get('/coach/overview', requireAuth, async (req: AuthRequest, res) => {
-  try {
-    const userId = req.dbUser!.id;
-    const [fairUse, cvs, analyses, documents, interviews, threads] = await Promise.all([
-      getAiFairUseStats(userId),
-      runQuery('career.overviewCvs', () =>
-        db
-          .select()
-          .from(cvDocuments)
-          .where(eq(cvDocuments.userId, userId))
-          .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt))
-      ),
-      runQuery('career.overviewAnalyses', () =>
-        db
-          .select()
-          .from(cvAnalyses)
-          .where(eq(cvAnalyses.userId, userId))
-          .orderBy(desc(cvAnalyses.createdAt))
-          .limit(20)
-      ),
-      runQuery('career.overviewDocs', () =>
-        db
-          .select()
-          .from(aiDocuments)
-          .where(eq(aiDocuments.userId, userId))
-          .orderBy(desc(aiDocuments.createdAt))
-          .limit(20)
-      ),
-      runQuery('career.overviewInterviews', () =>
-        db
-          .select()
-          .from(aiInterviewSessions)
-          .where(eq(aiInterviewSessions.userId, userId))
-          .orderBy(desc(aiInterviewSessions.updatedAt))
-          .limit(15)
-      ),
-      runQuery('career.overviewCoachThreads', () =>
-        db
-          .select()
-          .from(coachThreads)
-          .where(eq(coachThreads.userId, userId))
-          .orderBy(desc(coachThreads.updatedAt))
-          .limit(15)
-      ),
-    ]);
+  const userId = req.dbUser!.id;
+  const fairUse = await getAiFairUseStats(userId);
+  if (!isPostgresActive()) {
+    return res.json({
+      fairUse,
+      cvs: [],
+      analyses: [],
+      documents: [],
+      interviews: [],
+      coachThreads: [],
+      activeThreadMessages: [],
+    });
+  }
 
-    let activeThreadMessages: Array<typeof coachMessages.$inferSelect> = [];
-    if (threads.length > 0) {
-      activeThreadMessages = await runQuery('career.overviewThreadMessages', () =>
-        db
+  const [cvsRows, analysisRows, docRows, interviewRows, threadRows] = await Promise.all([
+    db
+      .select()
+      .from(cvDocuments)
+      .where(eq(cvDocuments.userId, userId))
+      .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt)),
+    db
+      .select()
+      .from(cvAnalyses)
+      .where(eq(cvAnalyses.userId, userId))
+      .orderBy(desc(cvAnalyses.createdAt))
+      .limit(20),
+    db
+      .select()
+      .from(aiDocuments)
+      .where(eq(aiDocuments.userId, userId))
+      .orderBy(desc(aiDocuments.createdAt))
+      .limit(20),
+    db
+      .select()
+      .from(aiInterviewSessions)
+      .where(eq(aiInterviewSessions.userId, userId))
+      .orderBy(desc(aiInterviewSessions.updatedAt))
+      .limit(15),
+    db
+      .select()
+      .from(coachThreads)
+      .where(eq(coachThreads.userId, userId))
+      .orderBy(desc(coachThreads.updatedAt))
+      .limit(15),
+  ]);
+
+  const activeThreadMessages =
+    threadRows.length > 0
+      ? await db
           .select()
           .from(coachMessages)
-          .where(and(eq(coachMessages.threadId, threads[0].id), eq(coachMessages.userId, userId)))
-          .orderBy(asc(coachMessages.createdAt))
-      );
-    }
+          .where(and(eq(coachMessages.threadId, threadRows[0].id), eq(coachMessages.userId, userId)))
+          .orderBy(coachMessages.createdAt)
+      : [];
 
-    res.json({
-      fairUse,
-      cvs: cvs.map(({ storageKey, ...rest }) => ({ ...rest, hasFile: Boolean(storageKey) })),
-      analyses,
-      documents,
-      interviews,
-      coachThreads: threads,
-      activeThreadMessages,
+  res.json({
+    fairUse,
+    cvs: cvsRows.map((c) => ({
+      ...c,
+      hasFile: Boolean(c.storageKey || c.extractedText),
+      createdAt: c.createdAt.toISOString(),
+      updatedAt: c.updatedAt.toISOString(),
+    })),
+    analyses: analysisRows.map((a) => ({
+      ...a,
+      createdAt: a.createdAt.toISOString(),
+    })),
+    documents: docRows.map((d) => ({
+      ...d,
+      createdAt: d.createdAt.toISOString(),
+      updatedAt: d.updatedAt.toISOString(),
+    })),
+    interviews: interviewRows.map((i) => ({
+      ...i,
+      createdAt: i.createdAt.toISOString(),
+      updatedAt: i.updatedAt.toISOString(),
+    })),
+    coachThreads: threadRows.map((t) => ({
+      id: t.id,
+      title: t.title,
+      focusArea: t.focusArea,
+      jobId: t.jobId,
+      cvDocumentId: t.cvDocumentId,
+      createdAt: t.createdAt.toISOString(),
+      updatedAt: t.updatedAt.toISOString(),
+    })),
+    activeThreadMessages: activeThreadMessages.map((m) => ({
+      id: m.id,
+      threadId: m.threadId,
+      role: m.role,
+      text: m.text,
+      actionSteps: m.actionSteps || [],
+      suggestedPrompts: m.suggestedPrompts || [],
+      createdAt: m.createdAt.toISOString(),
+    })),
+  });
+});
+
+router.post('/analyze-ai', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    targetJobTitle: z.string().min(1).max(200),
+    jobDescription: z.string().min(1).max(12000),
+    jobRequirements: z.string().max(8000).optional(),
+    cvText: z.string().max(50000).default(''),
+    candidateHeadline: z.string().max(240).optional(),
+    candidateSkills: z.array(z.string()).max(60).optional(),
+    candidateAbout: z.string().max(4000).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid job match analysis request.' });
+  }
+
+  const userId = req.dbUser!.id;
+  try {
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'cv_job_match');
+      const analysis = await analyzeCvJobMatchWithGemini(parsed.data);
+      return { analysis, fairUse };
     });
+    res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
-      error: errObj.message || 'Unable to load AI Job Coach overview right now.',
+      error: errObj.message || 'Unable to analyze CV match right now.',
+    });
+  }
+});
+
+router.post('/cover-letter-ai', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    candidateName: z.string().max(160).optional(),
+    candidateHeadline: z.string().max(240).optional(),
+    candidateSkills: z.array(z.string()).max(60).optional(),
+    cvText: z.string().max(50000).optional(),
+    jobTitle: z.string().min(1).max(200),
+    organizationName: z.string().min(1).max(200),
+    jobDescription: z.string().min(1).max(12000),
+    jobRequirements: z.string().max(8000).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid cover note request' });
+  }
+
+  const userId = req.dbUser!.id;
+  try {
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'cover_letter_draft');
+      const generated = await generateCoverLetterWithGemini({
+        candidateName: parsed.data.candidateName || req.dbUser!.fullName,
+        candidateHeadline: parsed.data.candidateHeadline,
+        candidateSkills: parsed.data.candidateSkills || [],
+        cvText: parsed.data.cvText || '',
+        jobTitle: parsed.data.jobTitle,
+        organizationName: parsed.data.organizationName,
+        jobDescription: parsed.data.jobDescription,
+        jobRequirements: parsed.data.jobRequirements,
+      });
+      return { coverNote: generated.coverNote, fairUse };
+    });
+    res.json(result);
+  } catch (error: unknown) {
+    const errObj = error as Error & { status?: number };
+    res.status(errObj.status || 500).json({
+      error: errObj.message || 'Unable to generate cover note right now.',
+    });
+  }
+});
+
+router.post('/coach-chat-ai', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    message: z.string().min(2).max(3000),
+    history: z
+      .array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(6000) }))
+      .max(16)
+      .default([]),
+    focusArea: z.string().max(120).optional(),
+    candidateName: z.string().max(160).optional(),
+    candidateHeadline: z.string().max(240).optional(),
+    candidateLocation: z.string().max(240).optional(),
+    candidateSkills: z.array(z.string()).max(60).optional(),
+    experiencesSummary: z.string().max(4000).optional(),
+    educationSummary: z.string().max(3000).optional(),
+    recentMatchSummary: z.string().max(3000).optional(),
+    recentInterviewSummary: z.string().max(3000).optional(),
+    pendingActionSteps: z.array(z.string()).max(12).optional(),
+    completedActionSteps: z.array(z.string()).max(12).optional(),
+    cvText: z.string().max(50000).optional(),
+    targetJob: z
+      .object({
+        title: z.string(),
+        organizationName: z.string(),
+        description: z.string(),
+        requirements: z.string(),
+      })
+      .nullable()
+      .optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Please enter a valid coaching question.' });
+  }
+
+  const userId = req.dbUser!.id;
+  try {
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_job_coach');
+      const coaching = await coachJobSeekerWithGemini({
+        ...parsed.data,
+        candidateName: parsed.data.candidateName || req.dbUser!.fullName,
+      });
+      return { ...coaching, fairUse };
+    });
+    res.json(result);
+  } catch (error: unknown) {
+    const errObj = error as Error & { status?: number };
+    res.status(errObj.status || 500).json({
+      error: errObj.message || 'AI Job Coach is temporarily unavailable.',
+    });
+  }
+});
+
+router.post('/interviews/start-ai', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    targetRole: z.string().min(2).max(160),
+    experienceLevel: z.enum(['entry', 'mid', 'senior', 'executive']).default('mid'),
+    background: z.string().max(12000).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Please provide a valid target role for interview prep.' });
+  }
+
+  const userId = req.dbUser!.id;
+  try {
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_start');
+      const questions = await generateInterviewQuestionsWithGemini(parsed.data);
+      return { questions, fairUse };
+    });
+    res.json(result);
+  } catch (error: unknown) {
+    const errObj = error as Error & { status?: number };
+    res.status(errObj.status || 500).json({
+      error: errObj.message || 'Unable to generate mock interview questions.',
+    });
+  }
+});
+
+router.post('/interviews/evaluate-ai', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    targetRole: z.string().min(1).max(160),
+    experienceLevel: z.string().min(1).max(40),
+    category: z.string().min(1).max(80),
+    question: z.string().min(1).max(1000),
+    answer: z.string().min(5).max(5000),
+    cvText: z.string().max(10000).optional(),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Please provide an answer of at least 5 characters.' });
+  }
+
+  const userId = req.dbUser!.id;
+  try {
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_eval');
+      const feedback = await evaluateInterviewAnswerWithGemini(parsed.data);
+      return { feedback, fairUse };
+    });
+    res.json(result);
+  } catch (error: unknown) {
+    const errObj = error as Error & { status?: number };
+    res.status(errObj.status || 500).json({
+      error: errObj.message || 'Unable to evaluate interview response right now.',
+    });
+  }
+});
+
+router.post('/interviews/followup-ai', requireAuth, async (req: AuthRequest, res) => {
+  const schema = z.object({
+    targetRole: z.string().min(1).max(160),
+    experienceLevel: z.string().min(1).max(40),
+    originalQuestion: z.string().min(1).max(1000),
+    originalAnswer: z.string().max(5000).default(''),
+    followUpQuestion: z.string().min(1).max(1000),
+    followUpAnswer: z.string().min(5).max(4000),
+  });
+  const parsed = schema.safeParse(req.body);
+  if (!parsed.success) {
+    return res
+      .status(400)
+      .json({ error: 'Please provide a follow-up response of at least 5 characters.' });
+  }
+
+  const userId = req.dbUser!.id;
+  try {
+    const result = await withAiConcurrencyLock(userId, async () => {
+      const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_followup');
+      const feedback = await evaluateInterviewFollowUpWithGemini(parsed.data);
+      return { feedback, fairUse };
+    });
+    res.json(result);
+  } catch (error: unknown) {
+    const errObj = error as Error & { status?: number };
+    res.status(errObj.status || 500).json({
+      error: errObj.message || 'Unable to evaluate follow-up answer right now.',
     });
   }
 });
 
 router.post('/match-job', requireAuth, async (req: AuthRequest, res) => {
-  const schema = z.object({
-    jobId: z.number().int().positive().optional().nullable(),
-    cvDocumentId: z.number().int().positive().optional().nullable(),
-    targetJobTitle: z.string().max(200).optional(),
-    jobDescription: z.string().max(12000).optional(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
-    return res.status(400).json({ error: 'Invalid job match request payload' });
+  if (!isPostgresActive()) {
+    return res.status(503).json({ error: 'PostgreSQL database is not configured' });
   }
 
   const userId = req.dbUser!.id;
+  const schema = z.object({
+    jobId: z.number().int().positive().optional(),
+    cvDocumentId: z.number().int().positive().optional(),
+    targetJobTitle: z.string().max(200).optional(),
+    jobDescription: z.string().max(12000).optional(),
+  });
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Invalid job match analysis request.' });
+  }
+
   let targetJobTitle = (parsed.data.targetJobTitle || '').trim();
   let jobDescription = (parsed.data.jobDescription || '').trim();
   let jobRequirements = '';
-  let resolvedJobId: number | null = null;
+  const resolvedJobId = parsed.data.jobId ?? null;
 
-  if (parsed.data.jobId) {
-    const [jobRow] = await runQuery('career.matchFindJob', () =>
-      db
-        .select({
-          job: jobs,
-          orgName: organizations.name,
-        })
-        .from(jobs)
-        .innerJoin(organizations, eq(jobs.organizationId, organizations.id))
-        .where(eq(jobs.id, parsed.data.jobId!))
-        .limit(1)
-    );
-    if (!jobRow) {
+  if (resolvedJobId) {
+    const [row] = await db
+      .select({ job: jobs, orgName: organizations.name })
+      .from(jobs)
+      .leftJoin(organizations, eq(organizations.id, jobs.organizationId))
+      .where(eq(jobs.id, resolvedJobId))
+      .limit(1);
+    if (!row) {
       return res.status(404).json({ error: 'Selected job vacancy was not found' });
     }
-    resolvedJobId = jobRow.job.id;
-    targetJobTitle = `${jobRow.job.title} — ${jobRow.orgName}`;
-    jobDescription = jobRow.job.description;
-    jobRequirements = jobRow.job.requirements;
+    targetJobTitle = `${row.job.title} — ${row.orgName || 'Employer'}`;
+    jobDescription = row.job.description;
+    jobRequirements = row.job.requirements;
   }
 
   if (!targetJobTitle || !jobDescription) {
@@ -493,58 +833,67 @@ router.post('/match-job', requireAuth, async (req: AuthRequest, res) => {
     });
   }
 
-  const [cv, [profile]] = await Promise.all([
-    resolveUserCvText(userId, parsed.data.cvDocumentId),
-    runQuery('career.matchFindProfile', () =>
-      db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1)
-    ),
+  const [cvsRows, myProf] = await Promise.all([
+    db
+      .select()
+      .from(cvDocuments)
+      .where(eq(cvDocuments.userId, userId))
+      .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt)),
+    db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1).then((r) => r[0]),
   ]);
 
-  if (parsed.data.cvDocumentId && !cv) {
+  const chosenCv = parsed.data.cvDocumentId
+    ? cvsRows.find((c) => c.id === parsed.data.cvDocumentId) || null
+    : cvsRows[0] || null;
+
+  if (parsed.data.cvDocumentId && !chosenCv) {
     return res.status(404).json({ error: 'Selected CV document was not found' });
   }
-  if (!cv && (!profile || (!profile.about && (profile.skills || []).length === 0))) {
+
+  const skills = myProf?.skills || [];
+  if (!chosenCv && (!myProf || (!myProf.about && skills.length === 0))) {
     return res.status(400).json({
-      error: 'Please upload a CV or complete your profile skills/summary before running Job Match.',
+      error:
+        'Please upload a CV or complete your profile skills/summary before running Job Match.',
     });
   }
 
   try {
     const result = await withAiConcurrencyLock(userId, async () => {
       const fairUse = await enforceAiFairUse(userId, 'cv_job_match');
-      const analysis = await analyzeCvJobMatchWithGemini({
+      const aiAnalysis = await analyzeCvJobMatchWithGemini({
         targetJobTitle,
         jobDescription,
         jobRequirements,
-        cvText: cv?.extractedText || '',
-        candidateHeadline: profile?.headline,
-        candidateSkills: profile?.skills || [],
-        candidateAbout: profile?.about,
+        cvText: chosenCv?.extractedText || '',
+        candidateHeadline: myProf?.headline || '',
+        candidateSkills: skills,
+        candidateAbout: myProf?.about || '',
       });
 
-      const [saved] = await runQuery('career.saveAnalysis', () =>
-        db
-          .insert(cvAnalyses)
-          .values({
-            userId,
-            cvDocumentId: cv?.id ?? null,
-            jobId: resolvedJobId,
-            matchScore: analysis.matchScore,
-            targetJobTitle,
-            jobDescription: jobDescription.slice(0, 6000),
-            summary: analysis.summary,
-            strengths: analysis.strengths,
-            weaknesses: analysis.weaknesses,
-            recommendations: analysis.recommendations,
-            tailoredBullets: analysis.tailoredBullets,
-            matchNotes: analysis.matchNotes,
-          })
-          .returning()
-      );
+      const [saved] = await db
+        .insert(cvAnalyses)
+        .values({
+          userId,
+          cvDocumentId: chosenCv?.id ?? null,
+          jobId: resolvedJobId,
+          matchScore: Math.max(0, Math.min(100, Math.round(aiAnalysis.matchScore))),
+          targetJobTitle: targetJobTitle.slice(0, 200),
+          jobDescription: jobDescription.slice(0, 12000),
+          summary: aiAnalysis.summary.slice(0, 4000),
+          strengths: aiAnalysis.strengths.slice(0, 20),
+          weaknesses: aiAnalysis.weaknesses.slice(0, 20),
+          recommendations: aiAnalysis.recommendations.slice(0, 20),
+          tailoredBullets: aiAnalysis.tailoredBullets.slice(0, 20),
+          matchNotes: aiAnalysis.matchNotes.slice(0, 4000),
+        })
+        .returning();
 
-      return { analysis: saved, fairUse };
+      return {
+        analysis: { ...saved, createdAt: saved.createdAt.toISOString() },
+        fairUse,
+      };
     });
-
     res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
@@ -555,73 +904,77 @@ router.post('/match-job', requireAuth, async (req: AuthRequest, res) => {
 });
 
 router.post('/cover-letter', requireAuth, async (req: AuthRequest, res) => {
-  const schema = z.object({
-    jobId: z.number().int().positive(),
-    cvDocumentId: z.number().int().positive().optional().nullable(),
-  });
-  const parsed = schema.safeParse(req.body);
-  if (!parsed.success) {
+  if (!isPostgresActive()) {
+    return res.status(503).json({ error: 'PostgreSQL database is not configured' });
+  }
+
+  const jobId = Number(req.body?.jobId);
+  if (!Number.isInteger(jobId) || jobId <= 0) {
     return res.status(400).json({ error: 'Invalid cover note request' });
   }
 
-  const userId = req.dbUser!.id;
-  const [jobRow] = await runQuery('career.coverFindJob', () =>
-    db
-      .select({
-        job: jobs,
-        orgName: organizations.name,
-      })
-      .from(jobs)
-      .innerJoin(organizations, eq(jobs.organizationId, organizations.id))
-      .where(eq(jobs.id, parsed.data.jobId))
-      .limit(1)
-  );
+  const [jobRow] = await db
+    .select({ job: jobs, orgName: organizations.name })
+    .from(jobs)
+    .leftJoin(organizations, eq(organizations.id, jobs.organizationId))
+    .where(eq(jobs.id, jobId))
+    .limit(1);
   if (!jobRow) {
     return res.status(404).json({ error: 'Job vacancy not found' });
   }
 
-  const [cv, [profile]] = await Promise.all([
-    resolveUserCvText(userId, parsed.data.cvDocumentId),
-    runQuery('career.coverFindProfile', () =>
-      db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1)
-    ),
+  const userId = req.dbUser!.id;
+  const [cvsRows, myProf] = await Promise.all([
+    db
+      .select()
+      .from(cvDocuments)
+      .where(eq(cvDocuments.userId, userId))
+      .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt)),
+    db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1).then((r) => r[0]),
   ]);
 
+  const cvDocumentId = Number(req.body?.cvDocumentId);
+  const chosenCv = Number.isInteger(cvDocumentId)
+    ? cvsRows.find((c) => c.id === cvDocumentId) || cvsRows[0] || null
+    : cvsRows[0] || null;
+  const orgName = jobRow.orgName || 'Employer';
+
   try {
-    const payload = await withAiConcurrencyLock(userId, async () => {
+    const result = await withAiConcurrencyLock(userId, async () => {
       const fairUse = await enforceAiFairUse(userId, 'cover_letter_draft');
       const generated = await generateCoverLetterWithGemini({
         candidateName: req.dbUser!.fullName,
-        candidateHeadline: profile?.headline,
-        candidateSkills: profile?.skills || [],
-        cvText: cv?.extractedText || '',
+        candidateHeadline: myProf?.headline || '',
+        candidateSkills: myProf?.skills || [],
+        cvText: chosenCv?.extractedText || '',
         jobTitle: jobRow.job.title,
-        organizationName: jobRow.orgName,
+        organizationName: orgName,
         jobDescription: jobRow.job.description,
         jobRequirements: jobRow.job.requirements,
       });
 
-      const [savedDoc] = await runQuery('career.saveCoverDoc', () =>
-        db
-          .insert(aiDocuments)
-          .values({
-            userId,
-            docType: 'cover_letter',
-            title: `Cover Note: ${jobRow.job.title} (${jobRow.orgName})`,
-            targetRole: jobRow.job.title,
-            content: generated.coverNote,
-          })
-          .returning()
-      );
+      const [savedDoc] = await db
+        .insert(aiDocuments)
+        .values({
+          userId,
+          docType: 'cover_letter',
+          title: `Cover Note: ${jobRow.job.title} (${orgName})`.slice(0, 180),
+          targetRole: jobRow.job.title.slice(0, 160),
+          content: generated.coverNote.slice(0, 20000),
+        })
+        .returning();
 
       return {
         coverNote: generated.coverNote,
-        document: savedDoc,
+        document: {
+          ...savedDoc,
+          createdAt: savedDoc.createdAt.toISOString(),
+          updatedAt: savedDoc.updatedAt.toISOString(),
+        },
         fairUse,
       };
     });
-
-    res.json(payload);
+    res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
     res.status(errObj.status || 500).json({
@@ -632,143 +985,134 @@ router.post('/cover-letter', requireAuth, async (req: AuthRequest, res) => {
 
 router.get('/coach/threads/:id/messages', requireAuth, async (req: AuthRequest, res) => {
   const threadId = Number(req.params.id);
-  const userId = req.dbUser!.id;
-  if (!Number.isInteger(threadId) || threadId <= 0) {
-    return res.status(400).json({ error: 'Invalid thread ID' });
+  if (!Number.isInteger(threadId) || threadId <= 0 || !isPostgresActive()) {
+    return res.status(404).json({ error: 'Coaching thread not found' });
   }
 
-  const [thread] = await runQuery('career.findCoachThread', () =>
-    db
-      .select()
-      .from(coachThreads)
-      .where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
-      .limit(1)
-  );
+  const userId = req.dbUser!.id;
+  const [thread] = await db
+    .select()
+    .from(coachThreads)
+    .where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
+    .limit(1);
   if (!thread) {
     return res.status(404).json({ error: 'Coaching thread not found' });
   }
 
-  const msgs = await runQuery('career.listCoachMessages', () =>
-    db
-      .select()
-      .from(coachMessages)
-      .where(and(eq(coachMessages.threadId, threadId), eq(coachMessages.userId, userId)))
-      .orderBy(asc(coachMessages.createdAt))
-  );
+  const msgs = await db
+    .select()
+    .from(coachMessages)
+    .where(and(eq(coachMessages.threadId, threadId), eq(coachMessages.userId, userId)))
+    .orderBy(coachMessages.createdAt);
 
-  res.json({ thread, messages: msgs });
+  res.json({
+    thread: {
+      ...thread,
+      createdAt: thread.createdAt.toISOString(),
+      updatedAt: thread.updatedAt.toISOString(),
+    },
+    messages: msgs.map((m) => ({
+      ...m,
+      createdAt: m.createdAt.toISOString(),
+    })),
+  });
 });
 
 router.delete('/coach/threads/:id', requireAuth, async (req: AuthRequest, res) => {
   const threadId = Number(req.params.id);
-  const userId = req.dbUser!.id;
-  if (!Number.isInteger(threadId) || threadId <= 0) {
-    return res.status(400).json({ error: 'Invalid thread ID' });
-  }
-
-  const [existing] = await runQuery('career.findCoachThreadDel', () =>
-    db
-      .select()
-      .from(coachThreads)
-      .where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
-      .limit(1)
-  );
-  if (!existing) {
+  if (!Number.isInteger(threadId) || threadId <= 0 || !isPostgresActive()) {
     return res.status(404).json({ error: 'Coaching thread not found' });
   }
 
-  await runQuery('career.deleteCoachThread', () =>
-    db.delete(coachThreads).where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
-  );
+  const [deleted] = await db
+    .delete(coachThreads)
+    .where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, req.dbUser!.id)))
+    .returning({ id: coachThreads.id });
 
+  if (!deleted) {
+    return res.status(404).json({ error: 'Coaching thread not found' });
+  }
   res.json({ deleted: true });
 });
 
-router.patch(
-  '/coach/messages/:messageId/steps/:stepId',
-  requireAuth,
-  async (req: AuthRequest, res) => {
-    const messageId = Number(req.params.messageId);
-    const stepId = String(req.params.stepId || '').trim();
-    const userId = req.dbUser!.id;
-    const done = Boolean(req.body?.done);
-
-    if (!Number.isInteger(messageId) || messageId <= 0 || !stepId) {
-      return res.status(400).json({ error: 'Invalid message or action step ID' });
-    }
-
-    const [msg] = await runQuery('career.findCoachMsgStep', () =>
-      db
-        .select()
-        .from(coachMessages)
-        .where(and(eq(coachMessages.id, messageId), eq(coachMessages.userId, userId)))
-        .limit(1)
-    );
-    if (!msg) {
-      return res.status(404).json({ error: 'Coaching message not found' });
-    }
-
-    const updatedSteps: CoachActionStep[] = (msg.actionSteps || []).map((step) =>
-      step.id === stepId ? { ...step, done } : step
-    );
-
-    const [updated] = await runQuery('career.updateCoachStep', () =>
-      db
-        .update(coachMessages)
-        .set({ actionSteps: updatedSteps })
-        .where(eq(coachMessages.id, messageId))
-        .returning()
-    );
-
-    res.json({ message: updated });
+router.patch('/coach/messages/:messageId/steps/:stepId', requireAuth, async (req: AuthRequest, res) => {
+  const messageId = Number(req.params.messageId);
+  const stepId = decodeURIComponent(req.params.stepId || '');
+  if (!Number.isInteger(messageId) || messageId <= 0 || !isPostgresActive()) {
+    return res.status(404).json({ error: 'Coaching message not found' });
   }
-);
+
+  const [existing] = await db
+    .select()
+    .from(coachMessages)
+    .where(and(eq(coachMessages.id, messageId), eq(coachMessages.userId, req.dbUser!.id)))
+    .limit(1);
+
+  if (!existing) {
+    return res.status(404).json({ error: 'Coaching message not found' });
+  }
+
+  const updatedSteps = (existing.actionSteps || []).map((s) =>
+    s.id === stepId ? { ...s, done: Boolean(req.body?.done) } : s
+  );
+
+  const [updated] = await db
+    .update(coachMessages)
+    .set({ actionSteps: updatedSteps })
+    .where(eq(coachMessages.id, messageId))
+    .returning();
+
+  res.json({ message: updated });
+});
 
 router.post('/coach/chat', requireAuth, async (req: AuthRequest, res) => {
+  if (!isPostgresActive()) {
+    return res.status(503).json({ error: 'PostgreSQL database is not configured' });
+  }
+
   const schema = z.object({
-    threadId: z.number().int().positive().optional().nullable(),
-    message: z.string().min(2).max(3000),
+    message: z.string().trim().min(2).max(3000),
+    threadId: z.number().int().positive().nullable().optional(),
     focusArea: z.string().max(120).optional(),
-    jobId: z.number().int().positive().optional().nullable(),
-    cvDocumentId: z.number().int().positive().optional().nullable(),
+    jobId: z.number().int().positive().nullable().optional(),
+    cvDocumentId: z.number().int().positive().nullable().optional(),
     history: z
-      .array(
-        z.object({
-          role: z.enum(['user', 'assistant']),
-          text: z.string().max(4000),
-        })
-      )
+      .array(z.object({ role: z.enum(['user', 'assistant']), text: z.string().max(6000) }))
       .max(16)
       .optional(),
   });
-  const parsed = schema.safeParse(req.body);
+  const parsed = schema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Please enter a valid coaching question.' });
   }
 
   const userId = req.dbUser!.id;
-  const [cv, [profile], recentMatches, recentInterviews] = await Promise.all([
-    resolveUserCvText(userId, parsed.data.cvDocumentId),
-    runQuery('career.coachProfile', () =>
-      db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1)
-    ),
-    runQuery('career.coachRecentMatches', () =>
-      db
-        .select()
-        .from(cvAnalyses)
-        .where(eq(cvAnalyses.userId, userId))
-        .orderBy(desc(cvAnalyses.createdAt))
-        .limit(3)
-    ),
-    runQuery('career.coachRecentInterviews', () =>
-      db
-        .select()
-        .from(aiInterviewSessions)
-        .where(eq(aiInterviewSessions.userId, userId))
-        .orderBy(desc(aiInterviewSessions.updatedAt))
-        .limit(3)
-    ),
+  const { message, focusArea } = parsed.data;
+
+  const [cvsRows, myProf, recentMatches, recentInterviews] = await Promise.all([
+    db
+      .select()
+      .from(cvDocuments)
+      .where(eq(cvDocuments.userId, userId))
+      .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt)),
+    db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1).then((r) => r[0]),
+    db
+      .select()
+      .from(cvAnalyses)
+      .where(eq(cvAnalyses.userId, userId))
+      .orderBy(desc(cvAnalyses.createdAt))
+      .limit(3),
+    db
+      .select()
+      .from(aiInterviewSessions)
+      .where(eq(aiInterviewSessions.userId, userId))
+      .orderBy(desc(aiInterviewSessions.updatedAt))
+      .limit(3),
   ]);
+
+  const chosenCv = parsed.data.cvDocumentId
+    ? cvsRows.find((c) => c.id === parsed.data.cvDocumentId) || cvsRows[0] || null
+    : cvsRows[0] || null;
 
   let targetJob: {
     title: string;
@@ -777,46 +1121,40 @@ router.post('/coach/chat', requireAuth, async (req: AuthRequest, res) => {
     requirements: string;
   } | null = null;
   if (parsed.data.jobId) {
-    const [jobRow] = await runQuery('career.coachJob', () =>
-      db
-        .select({ job: jobs, orgName: organizations.name })
-        .from(jobs)
-        .innerJoin(organizations, eq(jobs.organizationId, organizations.id))
-        .where(eq(jobs.id, parsed.data.jobId!))
-        .limit(1)
-    );
-    if (jobRow) {
+    const [jRow] = await db
+      .select({ job: jobs, orgName: organizations.name })
+      .from(jobs)
+      .leftJoin(organizations, eq(organizations.id, jobs.organizationId))
+      .where(eq(jobs.id, parsed.data.jobId))
+      .limit(1);
+    if (jRow) {
       targetJob = {
-        title: jobRow.job.title,
-        organizationName: jobRow.orgName,
-        description: jobRow.job.description,
-        requirements: jobRow.job.requirements,
+        title: jRow.job.title,
+        organizationName: jRow.orgName || 'Employer',
+        description: jRow.job.description,
+        requirements: jRow.job.requirements,
       };
     }
   }
 
-  let activeThread: typeof coachThreads.$inferSelect | null = null;
+  let threadId = parsed.data.threadId ?? null;
   let storedHistory: Array<{ role: 'user' | 'assistant'; text: string }> = [];
   const completedSteps: string[] = [];
   const pendingSteps: string[] = [];
 
-  if (parsed.data.threadId) {
-    const [foundThread] = await runQuery('career.coachFindThread', () =>
-      db
+  if (threadId) {
+    const [existingThread] = await db
+      .select()
+      .from(coachThreads)
+      .where(and(eq(coachThreads.id, threadId), eq(coachThreads.userId, userId)))
+      .limit(1);
+
+    if (existingThread) {
+      const existingMsgs = await db
         .select()
-        .from(coachThreads)
-        .where(and(eq(coachThreads.id, parsed.data.threadId!), eq(coachThreads.userId, userId)))
-        .limit(1)
-    );
-    if (foundThread) {
-      activeThread = foundThread;
-      const existingMsgs = await runQuery('career.coachLoadMsgs', () =>
-        db
-          .select()
-          .from(coachMessages)
-          .where(eq(coachMessages.threadId, foundThread.id))
-          .orderBy(asc(coachMessages.createdAt))
-      );
+        .from(coachMessages)
+        .where(eq(coachMessages.threadId, threadId))
+        .orderBy(coachMessages.createdAt);
       storedHistory = existingMsgs.slice(-10).map((m) => ({
         role: m.role === 'user' ? 'user' : 'assistant',
         text: m.text,
@@ -827,132 +1165,128 @@ router.post('/coach/chat', requireAuth, async (req: AuthRequest, res) => {
           else pendingSteps.push(step.text);
         }
       }
+    } else {
+      threadId = null;
     }
   }
 
-  const experiencesSummary = (profile?.experiences || [])
+  const experiencesSummary = (myProf?.experiences || [])
     .slice(0, 5)
     .map((e) => `${e.title} at ${e.company} (${e.startDate} - ${e.current ? 'Present' : e.endDate})`)
     .join('; ');
-  const educationSummary = (profile?.education || [])
+  const educationSummary = (myProf?.education || [])
     .slice(0, 3)
     .map((ed) => `${ed.degree} ${ed.field ? `in ${ed.field} ` : ''}at ${ed.institution}`)
     .join('; ');
   const recentMatchSummary = recentMatches
-    .map(
-      (m) =>
-        `${m.targetJobTitle}: ${m.matchScore}% match; gaps: ${(m.weaknesses || []).slice(0, 3).join(', ')}`
-    )
+    .map((m) => `${m.targetJobTitle}: ${m.matchScore}% match; gaps: ${(m.weaknesses || []).slice(0, 3).join(', ')}`)
     .join('\n');
   const recentInterviewSummary = recentInterviews
-    .map((s) => {
-      const answered = (s.questions || []).filter((q) => typeof q.score === 'number');
-      const avg =
-        answered.length > 0
-          ? (
-              answered.reduce((acc, q) => acc + (q.score || 0), 0) / answered.length
-            ).toFixed(1)
-          : 'N/A';
-      return `${s.targetRole} (${s.experienceLevel}): avg ${avg}/10`;
-    })
+    .map((s) => `${s.targetRole} (${s.experienceLevel})`)
     .join('; ');
 
   try {
     const result = await withAiConcurrencyLock(userId, async () => {
       const fairUse = await enforceAiFairUse(userId, 'ai_job_coach');
       const coaching = await coachJobSeekerWithGemini({
-        message: parsed.data.message.trim(),
+        message,
         history: storedHistory.length > 0 ? storedHistory : parsed.data.history || [],
-        focusArea: parsed.data.focusArea,
+        focusArea,
         candidateName: req.dbUser!.fullName,
-        candidateHeadline: profile?.headline,
-        candidateLocation: profile ? `${profile.location}, ${profile.country}` : undefined,
-        candidateSkills: profile?.skills || [],
-        experiencesSummary: experiencesSummary || undefined,
-        educationSummary: educationSummary || undefined,
-        recentMatchSummary: recentMatchSummary || undefined,
-        recentInterviewSummary: recentInterviewSummary || undefined,
+        candidateHeadline: myProf?.headline || '',
+        candidateLocation: myProf ? `${myProf.location}, ${myProf.country}` : undefined,
+        candidateSkills: myProf?.skills || [],
+        experiencesSummary,
+        educationSummary,
+        recentMatchSummary,
+        recentInterviewSummary,
         pendingActionSteps: pendingSteps.slice(-6),
         completedActionSteps: completedSteps.slice(-6),
-        cvText: cv?.extractedText,
+        cvText: chosenCv?.extractedText || '',
         targetJob,
       });
 
-      if (!activeThread) {
-        const [createdThread] = await runQuery('career.createCoachThread', () =>
-          db
+      const structuredSteps = (coaching.actionSteps || [])
+        .slice(0, 20)
+        .map((txt: string, idx: number) => ({
+          id: `step-${Date.now()}-${idx}`,
+          text: String(txt),
+          done: false,
+        }));
+
+      const persisted = await db.transaction(async (tx) => {
+        let threadRow: typeof coachThreads.$inferSelect;
+        if (!threadId) {
+          [threadRow] = await tx
             .insert(coachThreads)
             .values({
               userId,
-              title: coaching.threadTitle.slice(0, 120),
-              focusArea: (parsed.data.focusArea || 'CV & Positioning').slice(0, 120),
+              title: (coaching.threadTitle || 'Career Coaching Session').slice(0, 160),
+              focusArea: (focusArea || 'CV & Positioning').slice(0, 120),
               jobId: parsed.data.jobId ?? null,
-              cvDocumentId: cv?.id ?? null,
+              cvDocumentId: chosenCv?.id ?? null,
             })
-            .returning()
-        );
-        activeThread = createdThread;
-      } else {
-        await runQuery('career.touchCoachThread', () =>
-          db
+            .returning();
+        } else {
+          [threadRow] = await tx
             .update(coachThreads)
             .set({
-              focusArea: parsed.data.focusArea || activeThread!.focusArea,
-              jobId: parsed.data.jobId ?? activeThread!.jobId,
-              cvDocumentId: cv?.id ?? activeThread!.cvDocumentId,
+              focusArea: (focusArea || 'CV & Positioning').slice(0, 120),
+              jobId: parsed.data.jobId ?? undefined,
+              cvDocumentId: chosenCv?.id ?? undefined,
               updatedAt: new Date(),
             })
-            .where(eq(coachThreads.id, activeThread!.id))
-        );
-      }
+            .where(eq(coachThreads.id, threadId))
+            .returning();
+        }
 
-      const [savedUserMsg] = await runQuery('career.insertCoachUserMsg', () =>
-        db
+        const [userMsg] = await tx
           .insert(coachMessages)
           .values({
-            threadId: activeThread!.id,
+            threadId: threadRow.id,
             userId,
             role: 'user',
-            text: parsed.data.message.trim(),
+            text: message.slice(0, 15000),
             actionSteps: [],
             suggestedPrompts: [],
           })
-          .returning()
-      );
+          .returning();
 
-      const structuredSteps: CoachActionStep[] = (coaching.actionSteps || []).map(
-        (txt: string, idx: number) => ({
-          id: `step-${Date.now()}-${idx}`,
-          text: txt,
-          done: false,
-        })
-      );
-
-      const [savedAssistantMsg] = await runQuery('career.insertCoachAssistantMsg', () =>
-        db
+        const [assistantMsg] = await tx
           .insert(coachMessages)
           .values({
-            threadId: activeThread!.id,
+            threadId: threadRow.id,
             userId,
             role: 'assistant',
-            text: coaching.reply,
+            text: coaching.reply.slice(0, 15000),
             actionSteps: structuredSteps,
-            suggestedPrompts: coaching.suggestedPrompts,
+            suggestedPrompts: (coaching.suggestedPrompts || []).slice(0, 10),
           })
-          .returning()
-      );
+          .returning();
+
+        return { threadRow, userMsg, assistantMsg };
+      });
 
       return {
-        thread: activeThread,
-        userMessage: savedUserMsg,
-        assistantMessage: savedAssistantMsg,
+        thread: {
+          ...persisted.threadRow,
+          createdAt: persisted.threadRow.createdAt.toISOString(),
+          updatedAt: persisted.threadRow.updatedAt.toISOString(),
+        },
+        userMessage: {
+          ...persisted.userMsg,
+          createdAt: persisted.userMsg.createdAt.toISOString(),
+        },
+        assistantMessage: {
+          ...persisted.assistantMsg,
+          createdAt: persisted.assistantMsg.createdAt.toISOString(),
+        },
         reply: coaching.reply,
         actionSteps: structuredSteps,
         suggestedPrompts: coaching.suggestedPrompts,
         fairUse,
       };
     });
-
     res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
@@ -963,39 +1297,45 @@ router.post('/coach/chat', requireAuth, async (req: AuthRequest, res) => {
 });
 
 router.post('/interviews', requireAuth, async (req: AuthRequest, res) => {
+  if (!isPostgresActive()) {
+    return res.status(503).json({ error: 'PostgreSQL database is not configured' });
+  }
+
   const schema = z.object({
-    targetRole: z.string().min(2).max(160),
+    targetRole: z.string().trim().min(2).max(160),
     experienceLevel: z.enum(['entry', 'mid', 'senior', 'executive']).default('mid'),
-    jobId: z.number().int().positive().optional().nullable(),
-    cvDocumentId: z.number().int().positive().optional().nullable(),
+    jobId: z.number().int().positive().nullable().optional(),
+    cvDocumentId: z.number().int().positive().nullable().optional(),
   });
-  const parsed = schema.safeParse(req.body);
+  const parsed = schema.safeParse(req.body || {});
   if (!parsed.success) {
     return res.status(400).json({ error: 'Please provide a valid target role for interview prep.' });
   }
 
   const userId = req.dbUser!.id;
-  const [cv, [profile]] = await Promise.all([
-    resolveUserCvText(userId, parsed.data.cvDocumentId),
-    runQuery('career.interviewProfile', () =>
-      db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1)
-    ),
+  const [cvsRows, myProf, jobRow] = await Promise.all([
+    db
+      .select()
+      .from(cvDocuments)
+      .where(eq(cvDocuments.userId, userId))
+      .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt)),
+    db.select().from(profiles).where(eq(profiles.userId, userId)).limit(1).then((r) => r[0]),
+    parsed.data.jobId
+      ? db.select().from(jobs).where(eq(jobs.id, parsed.data.jobId)).limit(1).then((r) => r[0])
+      : Promise.resolve(undefined),
   ]);
 
-  let jobContext = '';
-  if (parsed.data.jobId) {
-    const [jobRow] = await runQuery('career.interviewJob', () =>
-      db.select().from(jobs).where(eq(jobs.id, parsed.data.jobId!)).limit(1)
-    );
-    if (jobRow) {
-      jobContext = `Target Vacancy Requirements:\n${jobRow.requirements}\n${jobRow.description.slice(0, 1200)}`;
-    }
-  }
+  const chosenCv = parsed.data.cvDocumentId
+    ? cvsRows.find((c) => c.id === parsed.data.cvDocumentId) || cvsRows[0] || null
+    : cvsRows[0] || null;
 
+  const jobContext = jobRow
+    ? `Target Vacancy Requirements:\n${jobRow.requirements}\n${jobRow.description.slice(0, 1200)}`
+    : '';
   const background = [
-    profile?.headline ? `Headline: ${profile.headline}` : '',
-    profile?.skills?.length ? `Skills: ${profile.skills.join(', ')}` : '',
-    cv?.extractedText ? `CV Extract:\n${cv.extractedText.slice(0, 3000)}` : '',
+    myProf?.headline ? `Headline: ${myProf.headline}` : '',
+    myProf?.skills?.length ? `Skills: ${myProf.skills.join(', ')}` : '',
+    chosenCv?.extractedText ? `CV Extract:\n${chosenCv.extractedText.slice(0, 3000)}` : '',
     jobContext,
   ]
     .filter(Boolean)
@@ -1005,27 +1345,32 @@ router.post('/interviews', requireAuth, async (req: AuthRequest, res) => {
     const result = await withAiConcurrencyLock(userId, async () => {
       const fairUse = await enforceAiFairUse(userId, 'ai_mock_interview_start');
       const questions = await generateInterviewQuestionsWithGemini({
-        targetRole: parsed.data.targetRole.trim(),
+        targetRole: parsed.data.targetRole,
         experienceLevel: parsed.data.experienceLevel,
-        background: background || undefined,
+        background,
       });
 
-      const [created] = await runQuery('career.createInterviewSession', () =>
-        db
-          .insert(aiInterviewSessions)
-          .values({
-            userId,
-            targetRole: parsed.data.targetRole.trim(),
-            experienceLevel: parsed.data.experienceLevel,
-            questions,
-            overallFeedback: '',
-            status: 'active',
-          })
-          .returning()
-      );
-      return { session: created, fairUse };
-    });
+      const [session] = await db
+        .insert(aiInterviewSessions)
+        .values({
+          userId,
+          targetRole: parsed.data.targetRole,
+          experienceLevel: parsed.data.experienceLevel,
+          questions: questions.slice(0, 20),
+          overallFeedback: '',
+          status: 'active',
+        })
+        .returning();
 
+      return {
+        session: {
+          ...session,
+          createdAt: session.createdAt.toISOString(),
+          updatedAt: session.updatedAt.toISOString(),
+        },
+        fairUse,
+      };
+    });
     res.status(201).json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
@@ -1037,33 +1382,40 @@ router.post('/interviews', requireAuth, async (req: AuthRequest, res) => {
 
 router.post('/interviews/:id/answer', requireAuth, async (req: AuthRequest, res) => {
   const sessionId = Number(req.params.id);
+  if (!Number.isInteger(sessionId) || sessionId <= 0 || !isPostgresActive()) {
+    return res.status(404).json({ error: 'Practice interview session not found' });
+  }
+
   const schema = z.object({
-    questionId: z.string().min(1).max(80),
-    answer: z.string().min(5).max(5000),
+    questionId: z.string().min(1),
+    answer: z.string().trim().min(5).max(5000),
   });
-  const parsed = schema.safeParse(req.body);
-  if (!Number.isInteger(sessionId) || sessionId <= 0 || !parsed.success) {
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
     return res.status(400).json({ error: 'Please provide an answer of at least 5 characters.' });
   }
 
   const userId = req.dbUser!.id;
-  const [session] = await runQuery('career.findInterviewSession', () =>
-    db
-      .select()
-      .from(aiInterviewSessions)
-      .where(and(eq(aiInterviewSessions.id, sessionId), eq(aiInterviewSessions.userId, userId)))
-      .limit(1)
-  );
+  const [session] = await db
+    .select()
+    .from(aiInterviewSessions)
+    .where(and(eq(aiInterviewSessions.id, sessionId), eq(aiInterviewSessions.userId, userId)))
+    .limit(1);
   if (!session) {
     return res.status(404).json({ error: 'Practice interview session not found' });
   }
 
-  const questionItem = session.questions.find((q) => q.id === parsed.data.questionId);
-  if (!questionItem) {
+  const qItem = (session.questions || []).find((q) => q.id === parsed.data.questionId);
+  if (!qItem) {
     return res.status(404).json({ error: 'Question not found in this interview session' });
   }
 
-  const cv = await resolveUserCvText(userId);
+  const [primaryCv] = await db
+    .select({ extractedText: cvDocuments.extractedText })
+    .from(cvDocuments)
+    .where(eq(cvDocuments.userId, userId))
+    .orderBy(desc(cvDocuments.isPrimary), desc(cvDocuments.createdAt))
+    .limit(1);
 
   try {
     const result = await withAiConcurrencyLock(userId, async () => {
@@ -1071,21 +1423,21 @@ router.post('/interviews/:id/answer', requireAuth, async (req: AuthRequest, res)
       const feedback = await evaluateInterviewAnswerWithGemini({
         targetRole: session.targetRole,
         experienceLevel: session.experienceLevel,
-        category: questionItem.category,
-        question: questionItem.question,
-        answer: parsed.data.answer.trim(),
-        cvText: cv?.extractedText,
+        category: qItem.category,
+        question: qItem.question,
+        answer: parsed.data.answer,
+        cvText: primaryCv?.extractedText?.slice(0, 8000) || '',
       });
 
       const updatedQuestions = session.questions.map((q) =>
         q.id === parsed.data.questionId
           ? {
               ...q,
-              answer: parsed.data.answer.trim(),
+              answer: parsed.data.answer,
               evaluation: feedback.evaluation,
               improvements: feedback.improvements,
               score: feedback.score,
-              followUpQuestion: feedback.followUpQuestion,
+              ...(feedback.followUpQuestion ? { followUpQuestion: feedback.followUpQuestion } : {}),
             }
           : q
       );
@@ -1095,22 +1447,27 @@ router.post('/interviews/:id/answer', requireAuth, async (req: AuthRequest, res)
         ? `Completed all ${updatedQuestions.length} questions for ${session.targetRole}. Review each answer's STAR refinements before your real interview.`
         : session.overallFeedback;
 
-      const [updated] = await runQuery('career.updateInterviewSession', () =>
-        db
-          .update(aiInterviewSessions)
-          .set({
-            questions: updatedQuestions,
-            status: allAnswered ? 'completed' : 'active',
-            overallFeedback,
-            updatedAt: new Date(),
-          })
-          .where(eq(aiInterviewSessions.id, sessionId))
-          .returning()
-      );
+      const [updated] = await db
+        .update(aiInterviewSessions)
+        .set({
+          questions: updatedQuestions,
+          status: allAnswered ? 'completed' : 'active',
+          overallFeedback,
+          updatedAt: new Date(),
+        })
+        .where(eq(aiInterviewSessions.id, sessionId))
+        .returning();
 
-      return { session: updated, feedback, fairUse };
+      return {
+        session: {
+          ...updated,
+          createdAt: updated.createdAt.toISOString(),
+          updatedAt: updated.updatedAt.toISOString(),
+        },
+        feedback,
+        fairUse,
+      };
     });
-
     res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };
@@ -1122,29 +1479,31 @@ router.post('/interviews/:id/answer', requireAuth, async (req: AuthRequest, res)
 
 router.post('/interviews/:id/followup', requireAuth, async (req: AuthRequest, res) => {
   const sessionId = Number(req.params.id);
+  if (!Number.isInteger(sessionId) || sessionId <= 0 || !isPostgresActive()) {
+    return res.status(404).json({ error: 'Practice interview session not found' });
+  }
+
   const schema = z.object({
-    questionId: z.string().min(1).max(80),
-    followUpAnswer: z.string().min(5).max(4000),
+    questionId: z.string().min(1),
+    followUpAnswer: z.string().trim().min(5).max(4000),
   });
-  const parsed = schema.safeParse(req.body);
-  if (!Number.isInteger(sessionId) || sessionId <= 0 || !parsed.success) {
+  const parsed = schema.safeParse(req.body || {});
+  if (!parsed.success) {
     return res.status(400).json({ error: 'Please provide a follow-up response of at least 5 characters.' });
   }
 
   const userId = req.dbUser!.id;
-  const [session] = await runQuery('career.findInterviewSessionFollowUp', () =>
-    db
-      .select()
-      .from(aiInterviewSessions)
-      .where(and(eq(aiInterviewSessions.id, sessionId), eq(aiInterviewSessions.userId, userId)))
-      .limit(1)
-  );
+  const [session] = await db
+    .select()
+    .from(aiInterviewSessions)
+    .where(and(eq(aiInterviewSessions.id, sessionId), eq(aiInterviewSessions.userId, userId)))
+    .limit(1);
   if (!session) {
     return res.status(404).json({ error: 'Practice interview session not found' });
   }
 
-  const questionItem = session.questions.find((q) => q.id === parsed.data.questionId);
-  if (!questionItem || !questionItem.followUpQuestion) {
+  const qItem = (session.questions || []).find((q) => q.id === parsed.data.questionId);
+  if (!qItem || !qItem.followUpQuestion) {
     return res.status(404).json({ error: 'Follow-up prompt not found for this question' });
   }
 
@@ -1154,10 +1513,10 @@ router.post('/interviews/:id/followup', requireAuth, async (req: AuthRequest, re
       const feedback = await evaluateInterviewFollowUpWithGemini({
         targetRole: session.targetRole,
         experienceLevel: session.experienceLevel,
-        originalQuestion: questionItem.question,
-        originalAnswer: questionItem.answer || '',
-        followUpQuestion: questionItem.followUpQuestion!,
-        followUpAnswer: parsed.data.followUpAnswer.trim(),
+        originalQuestion: qItem.question,
+        originalAnswer: qItem.answer || '',
+        followUpQuestion: qItem.followUpQuestion!,
+        followUpAnswer: parsed.data.followUpAnswer,
       });
 
       const updatedQuestions = session.questions.map((q) =>
@@ -1165,26 +1524,31 @@ router.post('/interviews/:id/followup', requireAuth, async (req: AuthRequest, re
           ? {
               ...q,
               score: feedback.updatedScore,
-              followUpAnswer: parsed.data.followUpAnswer.trim(),
+              followUpAnswer: parsed.data.followUpAnswer,
               followUpFeedback: feedback.followUpFeedback,
             }
           : q
       );
 
-      const [updated] = await runQuery('career.updateInterviewFollowUp', () =>
-        db
-          .update(aiInterviewSessions)
-          .set({
-            questions: updatedQuestions,
-            updatedAt: new Date(),
-          })
-          .where(eq(aiInterviewSessions.id, sessionId))
-          .returning()
-      );
+      const [updated] = await db
+        .update(aiInterviewSessions)
+        .set({
+          questions: updatedQuestions,
+          updatedAt: new Date(),
+        })
+        .where(eq(aiInterviewSessions.id, sessionId))
+        .returning();
 
-      return { session: updated, feedback, fairUse };
+      return {
+        session: {
+          ...updated,
+          createdAt: updated.createdAt.toISOString(),
+          updatedAt: updated.updatedAt.toISOString(),
+        },
+        feedback,
+        fairUse,
+      };
     });
-
     res.json(result);
   } catch (error: unknown) {
     const errObj = error as Error & { status?: number };

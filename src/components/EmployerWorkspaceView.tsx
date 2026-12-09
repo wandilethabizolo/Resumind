@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useToast } from '../context/ToastContext';
 import { downloadCalendarInvite, downloadCvDocument } from '../lib/cvFiles';
 import { OrganizationSummary } from '../types';
 
@@ -208,6 +209,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
   onViewProfile,
 }) => {
   const { organizations, apiFetch, getAuthHeaders, refreshSession } = useAuth();
+  const { showToast } = useToast();
   const [selectedOrgId, setSelectedOrgId] = useState<number | null>(organizations[0]?.id ?? null);
   const [subTab, setSubTab] = useState<SubTab>('overview');
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
@@ -416,6 +418,15 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
     loadAnalytics();
   }, [loadAnalytics]);
 
+  useEffect(() => {
+    if (selectedAppId === null) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSelectedAppId(null);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [selectedAppId]);
+
   const resetJobForm = () => {
     setEditingJobId(null);
     setJobTitle('');
@@ -471,8 +482,11 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       setOrgWebsite('');
       setOrgDesc('');
       setMessage('Company workspace created.');
+      showToast('Company workspace created.', 'success');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to create organization');
+      const msg = err instanceof Error ? err.message : 'Failed to create organization';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -496,8 +510,11 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       });
       await refreshSession();
       setMessage('Company details updated.');
+      showToast('Company details updated.', 'success');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update company details');
+      const msg = err instanceof Error ? err.message : 'Failed to update company details';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -558,6 +575,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
           }),
         });
         setMessage('Vacancy details updated.');
+        showToast('Vacancy details updated.', 'success');
       } else {
         await apiFetch(`/api/organizations/${selectedOrg.id}/jobs`, {
           method: 'POST',
@@ -576,14 +594,16 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
             expiresAt: jobClosingDate || null,
           }),
         });
-        setMessage(
-          jobInitialStatus === 'draft' ? 'Job saved as draft.' : 'Job vacancy published.'
-        );
+        const msg = jobInitialStatus === 'draft' ? 'Job saved as draft.' : 'Job vacancy published.';
+        setMessage(msg);
+        showToast(msg, 'success');
       }
       resetJobForm();
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save job vacancy');
+      const msg = err instanceof Error ? err.message : 'Failed to save job vacancy';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -598,10 +618,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         method: 'PATCH',
         body: JSON.stringify({ status }),
       });
-      setMessage(`Vacancy status updated to ${status}.`);
+      const msg = `Vacancy status updated to ${status}.`;
+      setMessage(msg);
+      showToast(msg, 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update job status');
+      const msg = err instanceof Error ? err.message : 'Failed to update job status';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -619,10 +643,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       });
       setPendingRejectAppId(null);
       setStageNoteDraft('');
-      setMessage(`Candidate stage updated to ${stage}.`);
+      const msg = `Candidate stage updated to ${stage}.`;
+      setMessage(msg);
+      showToast(msg, 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update application stage');
+      const msg = err instanceof Error ? err.message : 'Failed to update application stage';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -635,9 +663,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         body: JSON.stringify({ employerNotes: notesDraft[appId] ?? '' }),
       });
       setMessage('Private recruiter notes saved.');
+      showToast('Private recruiter notes saved.', 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save notes');
+      const msg = err instanceof Error ? err.message : 'Failed to save notes';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -722,8 +753,11 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         body: JSON.stringify({ jobId: Number(inviteJobId) }),
       });
       setMessage('Invitation sent to candidate notifications.');
+      showToast('Invitation sent to candidate.', 'success');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to send invitation');
+      const msg = err instanceof Error ? err.message : 'Failed to send invitation';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -743,9 +777,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       setNewPoolDesc('');
       setSelectedPoolId(res.pool.id);
       setMessage('Talent pool created.');
+      showToast('Talent pool created.', 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to create talent pool');
+      const msg = err instanceof Error ? err.message : 'Failed to create talent pool';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -761,19 +798,27 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         body: JSON.stringify({ userId: candidateId }),
       });
       setMessage('Candidate saved to talent pool.');
+      showToast('Candidate saved to talent pool.', 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save candidate to pool');
+      const msg = err instanceof Error ? err.message : 'Failed to save candidate to pool';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
   const handleRemoveFromPool = async (poolId: number, memberId: number) => {
     if (!selectedOrg) return;
-    await apiFetch(
-      `/api/organizations/${selectedOrg.id}/talent-pools/${poolId}/members/${memberId}`,
-      { method: 'DELETE' }
-    );
-    await loadWorkspace();
+    try {
+      await apiFetch(
+        `/api/organizations/${selectedOrg.id}/talent-pools/${poolId}/members/${memberId}`,
+        { method: 'DELETE' }
+      );
+      showToast('Candidate removed from pool.', 'info');
+      await loadWorkspace();
+    } catch (err: unknown) {
+      showToast(err instanceof Error ? err.message : 'Unable to remove candidate from pool', 'error');
+    }
   };
 
   const handleScheduleInterview = async (e: React.FormEvent) => {
@@ -796,9 +841,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       setInterviewLocationOrLink('');
       setInterviewNotes('');
       setMessage('Interview scheduled and candidate notified.');
+      showToast('Interview scheduled and candidate notified.', 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to schedule interview');
+      const msg = err instanceof Error ? err.message : 'Failed to schedule interview';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -821,9 +869,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       });
       setRescheduleId(null);
       setMessage('Interview record updated.');
+      showToast('Interview record updated.', 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update interview');
+      const msg = err instanceof Error ? err.message : 'Failed to update interview';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -838,9 +889,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       });
       setMemberEmail('');
       setMessage('Team member added and notified.');
+      showToast('Team member added.', 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to add team member');
+      const msg = err instanceof Error ? err.message : 'Failed to add team member';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -856,9 +910,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         body: JSON.stringify(payload),
       });
       setMessage('Team member access updated.');
+      showToast('Team member access updated.', 'success');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to update member access');
+      const msg = err instanceof Error ? err.message : 'Failed to update member access';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -871,9 +928,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       });
       setConfirmRemoveMemberId(null);
       setMessage('Team member removed.');
+      showToast('Team member removed.', 'info');
       await loadWorkspace();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to remove member');
+      const msg = err instanceof Error ? err.message : 'Failed to remove member';
+      setError(msg);
+      showToast(msg, 'error');
     }
   };
 
@@ -936,9 +996,9 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
   return (
     <div className="mx-auto max-w-6xl space-y-6 px-4 py-6">
       {/* Top Recruiter Header */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-[#E2E8F0] pb-4 dark:border-[#293548]">
         <div>
-          <h1 className="text-xl font-bold text-slate-900 dark:text-white">
+          <h1 className="text-xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
             ResuMind Recruiter Workspace
           </h1>
           <p className="text-sm text-slate-600 dark:text-slate-400">
@@ -955,7 +1015,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 setSelectedOrgId(Number(e.target.value));
                 setSelectedAppId(null);
               }}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium dark:border-slate-700 dark:bg-slate-900"
+              className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             >
               {organizations.map((org) => (
                 <option key={org.id} value={org.id}>
@@ -967,7 +1027,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
           <button
             type="button"
             onClick={() => setShowNewOrg((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[#0F5C4D] px-3.5 py-2 text-xs font-medium text-white hover:bg-[#0c4a3e]"
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[#2563EB] px-3.5 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
           >
             <Plus className="h-3.5 w-3.5" />
             New Company
@@ -976,7 +1036,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       </div>
 
       {error && (
-        <div className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-900 dark:bg-red-950 dark:text-red-300">
+        <div className="flex items-center justify-between rounded-lg border border-red-200 bg-red-50 px-4 py-2.5 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/50 dark:text-red-300">
           <span>{error}</span>
           <button type="button" onClick={() => setError('')}>
             <X className="h-3.5 w-3.5" />
@@ -984,7 +1044,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         </div>
       )}
       {message && (
-        <div className="flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-xs text-emerald-800 dark:border-emerald-900 dark:bg-emerald-950 dark:text-emerald-200">
+        <div className="flex items-center justify-between rounded-lg border border-blue-200 bg-blue-50 px-4 py-2.5 text-xs text-blue-800 dark:border-blue-900/60 dark:bg-blue-950/50 dark:text-blue-200">
           <span>{message}</span>
           <button type="button" onClick={() => setMessage('')}>
             <X className="h-3.5 w-3.5" />
@@ -995,9 +1055,9 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
       {showNewOrg && (
         <form
           onSubmit={handleCreateOrg}
-          className="space-y-4 rounded-xl border border-slate-200 bg-white p-6 dark:border-slate-800 dark:bg-slate-900"
+          className="space-y-4 rounded-xl border border-[#E2E8F0] bg-white p-6 dark:border-[#293548] dark:bg-[#151F30]"
         >
-          <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+          <h2 className="text-base font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
             Company Onboarding
           </h2>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1007,40 +1067,40 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
               value={orgName}
               onChange={(e) => setOrgName(e.target.value)}
               placeholder="Registered or trading company name"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             />
             <input
               type="text"
               value={orgIndustry}
               onChange={(e) => setOrgIndustry(e.target.value)}
               placeholder="Industry"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             />
             <input
               type="text"
               value={orgLocation}
               onChange={(e) => setOrgLocation(e.target.value)}
               placeholder="City"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             />
             <input
               type="text"
               value={orgCountry}
               onChange={(e) => setOrgCountry(e.target.value)}
               placeholder="Country"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             />
             <input
               type="text"
               value={orgWebsite}
               onChange={(e) => setOrgWebsite(e.target.value)}
               placeholder="Company website (optional)"
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             />
             <select
               value={orgSize}
               onChange={(e) => setOrgSize(e.target.value)}
-              className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             >
               <option value="1-10 employees">1-10 employees</option>
               <option value="11-50 employees">11-50 employees</option>
@@ -1053,7 +1113,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
               value={orgDesc}
               onChange={(e) => setOrgDesc(e.target.value)}
               placeholder="Company overview and recruitment focus..."
-              className="rounded-lg border border-slate-300 px-3 py-2 text-sm sm:col-span-2 dark:border-slate-700 dark:bg-slate-950"
+              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-sm text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none sm:col-span-2 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
             />
           </div>
           <div className="flex justify-end gap-2">
@@ -1061,14 +1121,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
               <button
                 type="button"
                 onClick={() => setShowNewOrg(false)}
-                className="rounded-lg border border-slate-300 px-4 py-2 text-xs font-medium dark:border-slate-700"
+                className="rounded-lg border border-[#E2E8F0] px-4 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
               >
                 Cancel
               </button>
             )}
             <button
               type="submit"
-              className="rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white"
+              className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
             >
               Create Company Workspace
             </button>
@@ -1080,28 +1140,31 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Recruiter Sidebar */}
           <aside className="space-y-4 lg:col-span-3">
-            <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+            <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
               <div className="flex items-center gap-3">
-                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-[#0F5C4D] dark:bg-slate-800 dark:text-emerald-400">
+                <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-[#2563EB]/10 text-[#2563EB] dark:bg-[#60A5FA]/15 dark:text-[#60A5FA]">
                   <Building2 className="h-5 w-5" />
                 </div>
                 <div className="min-w-0">
                   <div className="flex items-center gap-1">
-                    <p className="truncate text-sm font-bold text-slate-900 dark:text-white">
+                    <p className="truncate text-sm font-bold text-[#0F172A] dark:text-[#F1F5F9]">
                       {selectedOrg.name}
                     </p>
                     {selectedOrg.verified && (
-                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#0F5C4D] dark:text-emerald-400" />
+                      <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#2563EB] dark:text-[#60A5FA]" />
                     )}
                   </div>
-                  <p className="truncate text-[11px] text-slate-500">
+                  <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                     {selectedOrg.industry} ·{' '}
                     <span className="capitalize">{selectedOrg.verificationStatus}</span>
                   </p>
                 </div>
               </div>
 
-              <nav className="mt-4 space-y-1">
+              <nav
+                aria-label="Workspace sections"
+                className="mt-4 flex gap-1.5 overflow-x-auto pb-1 lg:flex-col lg:gap-0 lg:space-y-1 lg:overflow-visible lg:pb-0"
+              >
                 {navItems
                   .filter((i) => i.visible)
                   .map((item) => {
@@ -1117,10 +1180,10 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             handleSearchTalent(1);
                           }
                         }}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-xs font-medium transition-colors ${
+                        className={`flex shrink-0 items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium whitespace-nowrap transition-colors lg:w-full lg:gap-2.5 ${
                           active
-                            ? 'bg-[#0F5C4D] text-white'
-                            : 'text-slate-700 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'
+                            ? 'bg-[#2563EB] text-white dark:bg-[#60A5FA] dark:text-[#0B1220]'
+                            : 'text-slate-700 hover:bg-[#F8FAFC] dark:text-slate-300 dark:hover:bg-[#0B1220]'
                         }`}
                       >
                         <Icon className="h-4 w-4 shrink-0" />
@@ -1135,8 +1198,16 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
           {/* Workspace Content Area */}
           <div className="space-y-6 lg:col-span-9">
             {loadingWorkspace && !analytics && orgJobs.length === 0 && (
-              <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">
-                Loading workspace data...
+              <div className="space-y-4" aria-busy="true" aria-label="Loading workspace data">
+                <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
+                  {[1, 2, 3, 4, 5].map((i) => (
+                    <div
+                      key={i}
+                      className="h-20 animate-pulse rounded-xl border border-[#E2E8F0] bg-white dark:border-[#293548] dark:bg-[#151F30]"
+                    />
+                  ))}
+                </div>
+                <div className="h-48 animate-pulse rounded-xl border border-[#E2E8F0] bg-white dark:border-[#293548] dark:bg-[#151F30]" />
               </div>
             )}
 
@@ -1144,8 +1215,8 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
             {subTab === 'overview' && (
               <div className="space-y-6">
                 {canViewAnalytics && (
-                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
-                    <span className="px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                  <div className="flex flex-wrap items-center gap-2 rounded-xl border border-[#E2E8F0] bg-white p-3 dark:border-[#293548] dark:bg-[#151F30]">
+                    <span className="px-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       Filters
                     </span>
                     <select
@@ -1153,7 +1224,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       onChange={(e) =>
                         setAnalyticsRange(e.target.value as 'all' | '7d' | '30d' | '90d')
                       }
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="all">All Time</option>
                       <option value="7d">Last 7 Days</option>
@@ -1163,7 +1234,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     <select
                       value={analyticsJobId}
                       onChange={(e) => setAnalyticsJobId(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">All Vacancies</option>
                       {orgJobs.map((j) => (
@@ -1175,7 +1246,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     <select
                       value={analyticsDept}
                       onChange={(e) => setAnalyticsDept(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">All Departments</option>
                       {departments.map((d) => (
@@ -1190,48 +1261,48 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 {analytics ? (
                   <>
                     <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
-                      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                        <p className="text-[11px] text-slate-500">Active Vacancies</p>
-                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                      <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Active Vacancies</p>
+                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
                           {analytics.publishedJobs}
                         </p>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                        <p className="text-[11px] text-slate-500">Applications</p>
-                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                      <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Applications</p>
+                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
                           {analytics.totalApplications}
                         </p>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                        <p className="text-[11px] text-slate-500">Shortlisted</p>
-                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                      <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Shortlisted</p>
+                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
                           {analytics.byStage.shortlisted || 0}
                         </p>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                        <p className="text-[11px] text-slate-500">Upcoming Interviews</p>
-                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F5C4D] dark:text-emerald-400">
+                      <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Upcoming Interviews</p>
+                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#2563EB] dark:text-[#60A5FA]">
                           {analytics.upcomingInterviews}
                         </p>
                       </div>
-                      <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                        <p className="text-[11px] text-slate-500">Hired</p>
-                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-slate-900 dark:text-white">
+                      <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">Hired</p>
+                        <p className="mt-1 font-mono text-2xl font-bold tabular-nums text-[#0F172A] dark:text-[#F1F5F9]">
                           {analytics.byStage.hired || 0}
                         </p>
                       </div>
                     </div>
 
                     {/* Funnel Performance Bars */}
-                    <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                      <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-                        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                      <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 dark:border-[#293548]">
+                        <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                           Recruitment Pipeline Breakdown
                         </h2>
                         <button
                           type="button"
                           onClick={() => setSubTab('analytics')}
-                          className="text-xs font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                          className="text-xs font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                         >
                           Full Analytics
                         </button>
@@ -1246,17 +1317,17 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           return (
                             <div
                               key={stage}
-                              className="rounded-lg border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-950"
+                              className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 dark:border-[#293548] dark:bg-[#0B1220]"
                             >
-                              <p className="text-[11px] font-medium capitalize text-slate-500">
+                              <p className="text-[11px] font-medium capitalize text-slate-500 dark:text-slate-400">
                                 {stage}
                               </p>
-                              <p className="mt-1 font-mono text-lg font-bold text-slate-900 dark:text-white">
+                              <p className="mt-1 font-mono text-lg font-bold text-[#0F172A] dark:text-[#F1F5F9]">
                                 {countVal}
                               </p>
-                              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+                              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[#E2E8F0] dark:bg-[#293548]">
                                 <div
-                                  className="h-full bg-[#0F5C4D] dark:bg-emerald-500"
+                                  className="h-full bg-[#2563EB] dark:bg-[#60A5FA]"
                                   style={{ width: `${pct}%` }}
                                 />
                               </div>
@@ -1267,30 +1338,32 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     </div>
                   </>
                 ) : (
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-300">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 text-xs text-slate-600 dark:border-[#293548] dark:bg-[#151F30] dark:text-slate-300">
                     Signed in as <strong className="capitalize">{memberRoleKey.replace('_', ' ')}</strong>.
                     Use the sidebar tabs to view assigned interviews, applications, or team info.
                   </div>
                 )}
 
                 <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 dark:border-[#293548]">
+                      <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Recent Applications
                       </h2>
                       <button
                         type="button"
                         onClick={() => setSubTab('applications')}
-                        className="text-xs font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                        className="text-xs font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                       >
                         View all
                       </button>
                     </div>
                     {applications.length === 0 ? (
-                      <p className="py-6 text-xs text-slate-500">No applications received yet.</p>
+                      <p className="py-6 text-xs text-slate-500 dark:text-slate-400">
+                        No applications received yet.
+                      </p>
                     ) : (
-                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <div className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                         {applications.slice(0, 5).map((app) => (
                           <div key={app.id} className="flex items-center justify-between gap-3 py-3">
                             <div className="min-w-0">
@@ -1300,15 +1373,15 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   setSelectedAppId(app.id);
                                   setSubTab('applications');
                                 }}
-                                className="truncate text-left text-xs font-semibold text-slate-900 hover:underline dark:text-white"
+                                className="truncate text-left text-xs font-semibold text-[#0F172A] hover:underline dark:text-[#F1F5F9]"
                               >
                                 {app.applicant.fullName}
                               </button>
-                              <p className="truncate text-[11px] text-slate-500">
+                              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                                 {app.jobTitle} · {app.profile.location}
                               </p>
                             </div>
-                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded-md bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700 dark:bg-[#0B1220] dark:text-slate-300">
                               {app.stage}
                             </span>
                           </div>
@@ -1317,34 +1390,36 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     )}
                   </div>
 
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 dark:border-[#293548]">
+                      <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Upcoming & Recent Interviews
                       </h2>
                       <button
                         type="button"
                         onClick={() => setSubTab('interviews')}
-                        className="text-xs font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                        className="text-xs font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                       >
                         Manage
                       </button>
                     </div>
                     {interviews.length === 0 ? (
-                      <p className="py-6 text-xs text-slate-500">No interviews scheduled yet.</p>
+                      <p className="py-6 text-xs text-slate-500 dark:text-slate-400">
+                        No interviews scheduled yet.
+                      </p>
                     ) : (
-                      <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                      <div className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                         {interviews.slice(0, 5).map((iv) => (
                           <div key={iv.id} className="flex items-center justify-between gap-3 py-3">
                             <div className="min-w-0">
-                              <p className="truncate text-xs font-semibold text-slate-900 dark:text-white">
+                              <p className="truncate text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                 {iv.candidateName}
                               </p>
-                              <p className="truncate text-[11px] text-slate-500">
+                              <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                                 {iv.jobTitle} · {new Date(iv.scheduledAt).toLocaleString()}
                               </p>
                             </div>
-                            <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                            <span className="rounded-md bg-[#F8FAFC] px-2 py-0.5 text-[11px] font-medium capitalize text-slate-700 dark:bg-[#0B1220] dark:text-slate-300">
                               {iv.status}
                             </span>
                           </div>
@@ -1355,9 +1430,9 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 </div>
 
                 {analytics && analytics.suggestedCandidates.length > 0 && canRecruit && (
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <div className="flex items-center justify-between border-b border-slate-200 pb-3 dark:border-slate-800">
-                      <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <div className="flex items-center justify-between border-b border-[#E2E8F0] pb-3 dark:border-[#293548]">
+                      <h2 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Suggested Public Professionals (Open to Work)
                       </h2>
                       <button
@@ -1366,7 +1441,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           setSubTab('talent');
                           handleSearchTalent(1);
                         }}
-                        className="text-xs font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                        className="text-xs font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                       >
                         Explore Talent Search
                       </button>
@@ -1375,13 +1450,15 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       {analytics.suggestedCandidates.map((cand) => (
                         <div
                           key={cand.userId}
-                          className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
+                          className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs dark:border-[#293548] dark:bg-[#0B1220]"
                         >
-                          <p className="font-semibold text-slate-900 dark:text-white">
+                          <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                             {cand.fullName}
                           </p>
-                          <p className="truncate text-[11px] text-slate-500">{cand.headline}</p>
-                          <p className="mt-1 text-[11px] text-slate-500">
+                          <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                            {cand.headline}
+                          </p>
+                          <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
                             {cand.location}, {cand.country}
                           </p>
                         </div>
@@ -1391,15 +1468,15 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 )}
 
                 {analytics && analytics.recentActivity.length > 0 && (
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <h2 className="border-b border-slate-200 pb-3 text-sm font-semibold text-slate-900 dark:border-slate-800 dark:text-white">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <h2 className="border-b border-[#E2E8F0] pb-3 text-sm font-semibold text-[#0F172A] dark:border-[#293548] dark:text-[#F1F5F9]">
                       Recruitment Activity Timeline
                     </h2>
-                    <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                    <div className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                       {analytics.recentActivity.slice(0, 6).map((ev) => (
                         <div key={ev.id} className="flex items-center justify-between py-2.5 text-xs">
                           <span className="text-slate-700 dark:text-slate-300">{ev.action}</span>
-                          <span className="font-mono text-[11px] text-slate-400">
+                          <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                             {new Date(ev.createdAt).toLocaleDateString()}
                           </span>
                         </div>
@@ -1416,10 +1493,10 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 {canRecruit && (
                   <form
                     onSubmit={handleSaveJob}
-                    className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+                    className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-5 lg:col-span-5 dark:border-[#293548] dark:bg-[#151F30]"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         {editingJobId ? 'Edit Job Vacancy' : 'Create Job Vacancy'}
                       </h3>
                       <div className="flex items-center gap-1.5">
@@ -1427,7 +1504,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={resetJobForm}
-                            className="rounded-md border border-slate-300 px-2 py-1 text-[11px] dark:border-slate-700"
+                            className="rounded-md border border-[#E2E8F0] px-2 py-1 text-[11px] text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                           >
                             Cancel
                           </button>
@@ -1436,7 +1513,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           type="button"
                           onClick={handleDraftJobWithAi}
                           disabled={draftingAiJob}
-                          className="inline-flex items-center gap-1 rounded-md border border-[#0F5C4D] px-2.5 py-1 text-[11px] font-medium text-[#0F5C4D] hover:bg-emerald-50 disabled:opacity-60 dark:border-emerald-400 dark:text-emerald-400 dark:hover:bg-slate-800"
+                          className="inline-flex items-center gap-1 rounded-md border border-[#2563EB] px-2.5 py-1 text-[11px] font-medium text-[#2563EB] hover:bg-[#2563EB]/10 disabled:opacity-60 dark:border-[#60A5FA] dark:text-[#60A5FA] dark:hover:bg-[#60A5FA]/15"
                         >
                           <Sparkles className="h-3 w-3" />
                           {draftingAiJob ? 'Drafting...' : 'AI Draft'}
@@ -1444,7 +1521,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       </div>
                     </div>
 
-                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                    <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       1. Basic Information
                     </p>
                     <input
@@ -1453,7 +1530,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={jobTitle}
                       onChange={(e) => setJobTitle(e.target.value)}
                       placeholder="Job Title"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <div className="grid grid-cols-2 gap-2">
                       <input
@@ -1461,14 +1538,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         value={jobDepartment}
                         onChange={(e) => setJobDepartment(e.target.value)}
                         placeholder="Department"
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <input
                         type="text"
                         value={jobSalary}
                         onChange={(e) => setJobSalary(e.target.value)}
                         placeholder="Compensation (optional)"
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <input
                         type="text"
@@ -1476,7 +1553,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         value={jobLoc}
                         onChange={(e) => setJobLoc(e.target.value)}
                         placeholder="City"
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <input
                         type="text"
@@ -1484,14 +1561,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         value={jobCountry}
                         onChange={(e) => setJobCountry(e.target.value)}
                         placeholder="Country"
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <select
                         value={jobArr}
                         onChange={(e) =>
                           setJobArr(e.target.value as 'remote' | 'hybrid' | 'onsite')
                         }
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="hybrid">Hybrid</option>
                         <option value="remote">Remote</option>
@@ -1504,7 +1581,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             e.target.value as 'full-time' | 'part-time' | 'contract' | 'internship'
                           )
                         }
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="full-time">Full-time</option>
                         <option value="part-time">Part-time</option>
@@ -1516,7 +1593,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         onChange={(e) =>
                           setJobLevel(e.target.value as 'entry' | 'mid' | 'senior' | 'executive')
                         }
-                        className="rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="entry">Entry</option>
                         <option value="mid">Mid</option>
@@ -1528,11 +1605,11 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         value={jobClosingDate}
                         onChange={(e) => setJobClosingDate(e.target.value)}
                         title="Application closing date (optional)"
-                        className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                     </div>
 
-                    <p className="pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                    <p className="pt-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                       2. Role & Requirements
                     </p>
                     <textarea
@@ -1541,20 +1618,20 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={jobDesc}
                       onChange={(e) => setJobDesc(e.target.value)}
                       placeholder="Role summary and key responsibilities..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <textarea
                       rows={3}
                       value={jobReqs}
                       onChange={(e) => setJobReqs(e.target.value)}
                       placeholder="Skills, qualifications, and experience requirements..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <div className="flex gap-2">
                       {editingJobId ? (
                         <button
                           type="submit"
-                          className="flex-1 rounded-lg bg-[#0F5C4D] py-2 text-xs font-medium text-white hover:bg-[#0c4a3e]"
+                          className="flex-1 rounded-lg bg-[#2563EB] py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                         >
                           Save Changes
                         </button>
@@ -1563,14 +1640,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           <button
                             type="submit"
                             onClick={() => setJobInitialStatus('draft')}
-                            className="flex-1 rounded-lg border border-slate-300 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                            className="flex-1 rounded-lg border border-[#E2E8F0] py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                           >
                             Save Draft
                           </button>
                           <button
                             type="submit"
                             onClick={() => setJobInitialStatus('published')}
-                            className="flex-1 rounded-lg bg-[#0F5C4D] py-2 text-xs font-medium text-white hover:bg-[#0c4a3e]"
+                            className="flex-1 rounded-lg bg-[#2563EB] py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                           >
                             Publish Role
                           </button>
@@ -1587,12 +1664,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={jobFilterText}
                       onChange={(e) => setJobFilterText(e.target.value)}
                       placeholder="Search title, city..."
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <select
                       value={jobFilterStatus}
                       onChange={(e) => setJobFilterStatus(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">All statuses</option>
                       <option value="published">Published</option>
@@ -1604,7 +1681,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     <select
                       value={jobFilterDept}
                       onChange={(e) => setJobFilterDept(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">All departments</option>
                       {departments.map((d) => (
@@ -1616,7 +1693,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     <select
                       value={jobFilterType}
                       onChange={(e) => setJobFilterType(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                      className="rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">All types</option>
                       <option value="full-time">Full-time</option>
@@ -1626,17 +1703,19 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     </select>
                   </div>
 
-                  <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] bg-white dark:divide-[#293548] dark:border-[#293548] dark:bg-[#151F30]">
                     {filteredJobs.length === 0 ? (
-                      <p className="p-6 text-xs text-slate-500">No matching vacancies found.</p>
+                      <p className="p-6 text-xs text-slate-500 dark:text-slate-400">
+                        No matching vacancies found.
+                      </p>
                     ) : (
                       filteredJobs.map((j) => (
                         <div key={j.id} className="flex flex-wrap items-center justify-between gap-4 p-4">
                           <div className="min-w-0">
-                            <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                            <p className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                               {j.title}
                             </p>
-                            <p className="text-xs text-slate-500">
+                            <p className="text-xs text-slate-500 dark:text-slate-400">
                               {j.department} · {j.location}, {j.country} ·{' '}
                               <span className="capitalize">{j.employmentType}</span> ·{' '}
                               <span className="font-mono">{j.applicantCount} applicants</span>
@@ -1650,7 +1729,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleStartEditJob(j)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                               >
                                 <Edit3 className="h-3.5 w-3.5" />
                                 Edit
@@ -1668,7 +1747,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                       | 'archived'
                                   )
                                 }
-                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium capitalize dark:border-slate-700 dark:bg-slate-950"
+                                className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-2.5 py-1.5 text-xs font-medium capitalize text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                               >
                                 <option value="draft">Draft</option>
                                 <option value="published">Published</option>
@@ -1689,19 +1768,19 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
             {/* APPLICATIONS MANAGEMENT (ATS LIST + PIPELINE + CANDIDATE DETAILS) */}
             {subTab === 'applications' && (
               <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
                   <div className="flex flex-wrap items-center gap-2">
                     <input
                       type="text"
                       value={appSearchText}
                       onChange={(e) => setAppSearchText(e.target.value)}
                       placeholder="Search applicant, skill..."
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <select
                       value={appFilterJobId}
                       onChange={(e) => setAppFilterJobId(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">All Vacancies</option>
                       {orgJobs.map((j) => (
@@ -1713,7 +1792,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     <select
                       value={appFilterStage}
                       onChange={(e) => setAppFilterStage(e.target.value)}
-                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs capitalize dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs capitalize text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">All Stages</option>
                       {ATS_STAGES.map((st) => (
@@ -1724,14 +1803,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     </select>
                   </div>
 
-                  <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                  <div className="flex items-center gap-1 rounded-lg bg-[#F8FAFC] p-1 dark:bg-[#0B1220]">
                     <button
                       type="button"
                       onClick={() => setAppViewMode('list')}
-                      className={`rounded-md px-3 py-1 text-xs font-medium ${
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                         appViewMode === 'list'
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
-                          : 'text-slate-600 dark:text-slate-300'
+                          ? 'bg-white text-[#0F172A] shadow-sm dark:bg-[#151F30] dark:text-[#F1F5F9]'
+                          : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
                       List View
@@ -1739,10 +1818,10 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     <button
                       type="button"
                       onClick={() => setAppViewMode('pipeline')}
-                      className={`rounded-md px-3 py-1 text-xs font-medium ${
+                      className={`rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                         appViewMode === 'pipeline'
-                          ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
-                          : 'text-slate-600 dark:text-slate-300'
+                          ? 'bg-white text-[#0F172A] shadow-sm dark:bg-[#151F30] dark:text-[#F1F5F9]'
+                          : 'text-slate-600 dark:text-slate-400'
                       }`}
                     >
                       Pipeline View
@@ -1757,13 +1836,13 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       return (
                         <div
                           key={stage}
-                          className="min-w-[190px] rounded-xl border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900"
+                          className="min-w-[190px] rounded-xl border border-[#E2E8F0] bg-white p-3 dark:border-[#293548] dark:bg-[#151F30]"
                         >
-                          <div className="mb-2 flex items-center justify-between border-b border-slate-200 pb-2 dark:border-slate-800">
-                            <span className="text-xs font-semibold capitalize text-slate-900 dark:text-white">
+                          <div className="mb-2 flex items-center justify-between border-b border-[#E2E8F0] pb-2 dark:border-[#293548]">
+                            <span className="text-xs font-semibold capitalize text-[#0F172A] dark:text-[#F1F5F9]">
                               {stage}
                             </span>
-                            <span className="font-mono text-[11px] text-slate-500">
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
                               {stageApps.length}
                             </span>
                           </div>
@@ -1774,23 +1853,23 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                               stageApps.map((app) => (
                                 <div
                                   key={app.id}
-                                  className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-xs dark:border-slate-800 dark:bg-slate-950"
+                                  className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 text-xs dark:border-[#293548] dark:bg-[#0B1220]"
                                 >
                                   <button
                                     type="button"
                                     onClick={() => setSelectedAppId(app.id)}
-                                    className="text-left font-semibold text-slate-900 hover:underline dark:text-white"
+                                    className="text-left font-semibold text-[#0F172A] hover:underline dark:text-[#F1F5F9]"
                                   >
                                     {app.applicant.fullName}
                                   </button>
-                                  <p className="truncate text-[11px] text-slate-500">
+                                  <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
                                     {app.jobTitle}
                                   </p>
                                   {canMoveStages && (
                                     <select
                                       value={app.stage}
                                       onChange={(e) => handleUpdateStage(app.id, e.target.value)}
-                                      className="mt-2 w-full rounded border border-slate-300 bg-white px-2 py-1 text-[11px] capitalize dark:border-slate-700 dark:bg-slate-900"
+                                      className="mt-2 w-full rounded border border-[#E2E8F0] bg-white px-2 py-1 text-[11px] capitalize text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                     >
                                       {ATS_STAGES.map((s) => (
                                         <option key={s} value={s}>
@@ -1808,9 +1887,11 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     })}
                   </div>
                 ) : (
-                  <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] bg-white dark:divide-[#293548] dark:border-[#293548] dark:bg-[#151F30]">
                     {filteredApps.length === 0 ? (
-                      <p className="p-6 text-sm text-slate-500">No matching applications yet.</p>
+                      <p className="p-6 text-sm text-slate-500 dark:text-slate-400">
+                        No matching applications yet.
+                      </p>
                     ) : (
                       filteredApps.map((app) => {
                         const match = matchResults[app.id];
@@ -1821,11 +1902,11 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setSelectedAppId(app.id)}
-                                  className="text-left text-sm font-semibold text-slate-900 hover:text-[#0F5C4D] hover:underline dark:text-white"
+                                  className="text-left text-sm font-semibold text-[#0F172A] hover:text-[#2563EB] hover:underline dark:text-[#F1F5F9] dark:hover:text-[#60A5FA]"
                                 >
                                   {app.applicant.fullName} — Applied for {app.jobTitle}
                                 </button>
-                                <p className="text-xs text-slate-500">
+                                <p className="text-xs text-slate-500 dark:text-slate-400">
                                   {app.profile.headline} · {app.profile.location},{' '}
                                   {app.profile.country}
                                 </p>
@@ -1834,7 +1915,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                 <button
                                   type="button"
                                   onClick={() => setSelectedAppId(app.id)}
-                                  className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                                  className="rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                                 >
                                   Inspect Candidate
                                 </button>
@@ -1842,9 +1923,9 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   type="button"
                                   onClick={() => handleRunAiMatch(app.id)}
                                   disabled={matchingAppId === app.id}
-                                  className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-60 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                                  className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] disabled:opacity-60 dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                                 >
-                                  <Sparkles className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+                                  <Sparkles className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
                                   {matchingAppId === app.id ? 'Analysing...' : 'AI Skills Match'}
                                 </button>
                                 {app.cvDocument && (
@@ -1861,7 +1942,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                         )
                                       )
                                     }
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                                   >
                                     <Download className="h-3.5 w-3.5" />
                                     Download CV
@@ -1871,7 +1952,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => onOpenConversation(app.applicant.id)}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800"
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                                   >
                                     <MessageSquare className="h-3.5 w-3.5" />
                                     Message
@@ -1881,7 +1962,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   <select
                                     value={app.stage}
                                     onChange={(e) => handleUpdateStage(app.id, e.target.value)}
-                                    className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium capitalize dark:border-slate-700 dark:bg-slate-950"
+                                    className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs font-medium capitalize text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                   >
                                     {ATS_STAGES.map((st) => (
                                       <option key={st} value={st}>
@@ -1894,7 +1975,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             </div>
 
                             {pendingRejectAppId === app.id && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs dark:border-red-900 dark:bg-red-950/60">
+                              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs dark:border-red-900/60 dark:bg-red-950/60">
                                 <span className="font-medium text-red-800 dark:text-red-200">
                                   Confirm moving {app.applicant.fullName} to Rejected? This will
                                   notify the applicant and log an audit entry.
@@ -1905,12 +1986,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                     value={stageNoteDraft}
                                     onChange={(e) => setStageNoteDraft(e.target.value)}
                                     placeholder="Optional internal audit note..."
-                                    className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs dark:border-red-800 dark:bg-slate-900"
+                                    className="rounded border border-red-300 bg-white px-2.5 py-1 text-xs text-[#0F172A] dark:border-red-800 dark:bg-[#151F30] dark:text-[#F1F5F9]"
                                   />
                                   <button
                                     type="button"
                                     onClick={() => setPendingRejectAppId(null)}
-                                    className="rounded border border-slate-300 bg-white px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                                    className="rounded border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs text-[#0F172A] dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9]"
                                   >
                                     Cancel
                                   </button>
@@ -1928,8 +2009,8 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             )}
 
                             {match && (
-                              <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 p-3.5 text-xs dark:border-emerald-900 dark:bg-emerald-950/40">
-                                <p className="font-semibold text-slate-900 dark:text-white">
+                              <div className="rounded-lg border border-blue-200 bg-blue-50/70 p-3.5 text-xs dark:border-blue-900/60 dark:bg-blue-950/40">
+                                <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                   Advisory Skills Assessment
                                 </p>
                                 <p className="mt-1 text-slate-700 dark:text-slate-300">
@@ -1957,12 +2038,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   setNotesDraft((prev) => ({ ...prev, [app.id]: e.target.value }))
                                 }
                                 placeholder="Private internal recruiter notes (never shown to candidate)..."
-                                className="min-w-0 flex-1 rounded-lg border border-slate-300 px-3 py-1.5 text-xs dark:border-slate-700 dark:bg-slate-950"
+                                className="min-w-0 flex-1 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                               />
                               <button
                                 type="button"
                                 onClick={() => handleSaveAppNotes(app.id)}
-                                className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                                className="rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                               >
                                 Save Note
                               </button>
@@ -1976,14 +2057,23 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
 
                 {/* CANDIDATE DETAILS MODAL (SCREEN F TWO-COLUMN LAYOUT) */}
                 {selectedApp && (
-                  <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4">
-                    <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-slate-200 bg-white p-6 shadow-xl dark:border-slate-800 dark:bg-slate-900">
-                      <div className="flex items-start justify-between gap-4 border-b border-slate-200 pb-4 dark:border-slate-800">
+                  <div
+                    className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 p-4"
+                    onClick={(e) => {
+                      if (e.target === e.currentTarget) setSelectedAppId(null);
+                    }}
+                  >
+                    <div
+                      role="dialog"
+                      aria-modal="true"
+                      className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-xl border border-[#E2E8F0] bg-white p-6 shadow-xl dark:border-[#293548] dark:bg-[#151F30]"
+                    >
+                      <div className="flex items-start justify-between gap-4 border-b border-[#E2E8F0] pb-4 dark:border-[#293548]">
                         <div>
-                          <h2 className="text-lg font-bold text-slate-900 dark:text-white">
+                          <h2 className="text-lg font-bold text-[#0F172A] dark:text-[#F1F5F9]">
                             {selectedApp.applicant.fullName}
                           </h2>
-                          <p className="text-xs text-slate-500">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             {selectedApp.profile.headline} · {selectedApp.profile.location},{' '}
                             {selectedApp.profile.country} · Applied for{' '}
                             <strong>{selectedApp.jobTitle}</strong>
@@ -1992,7 +2082,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         <button
                           type="button"
                           onClick={() => setSelectedAppId(null)}
-                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-[#F8FAFC] dark:text-slate-400 dark:hover:bg-[#0B1220]"
                         >
                           <X className="h-4 w-4" />
                         </button>
@@ -2002,7 +2092,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         {/* Main Column */}
                         <div className="space-y-4 lg:col-span-7">
                           <div>
-                            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                               Listed Skills
                             </h3>
                             <p className="mt-1 text-xs text-slate-700 dark:text-slate-300">
@@ -2012,10 +2102,10 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
 
                           {selectedApp.coverLetter && (
                             <div>
-                              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                              <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                                 Cover Note
                               </h3>
-                              <p className="mt-1 whitespace-pre-wrap rounded-lg bg-slate-50 p-3 text-xs text-slate-700 dark:bg-slate-950 dark:text-slate-300">
+                              <p className="mt-1 whitespace-pre-wrap rounded-lg bg-[#F8FAFC] p-3 text-xs text-slate-700 dark:bg-[#0B1220] dark:text-slate-300">
                                 {selectedApp.coverLetter}
                               </p>
                             </div>
@@ -2024,7 +2114,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           {selectedApp.cvDocument && (
                             <div>
                               <div className="flex items-center justify-between gap-2">
-                                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                                <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                                   Submitted CV ({selectedApp.cvDocument.title})
                                 </h3>
                                 <button
@@ -2040,27 +2130,27 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                       )
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#0F5C4D] hover:underline dark:text-emerald-400"
+                                  className="inline-flex items-center gap-1 text-[11px] font-medium text-[#2563EB] hover:underline dark:text-[#60A5FA]"
                                 >
                                   <Download className="h-3 w-3" />
                                   Download ({selectedApp.cvDocument.fileName})
                                 </button>
                               </div>
-                              <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-slate-200 p-3 text-[11px] text-slate-700 dark:border-slate-800 dark:text-slate-300">
+                              <pre className="mt-1 max-h-56 overflow-auto whitespace-pre-wrap rounded-lg border border-[#E2E8F0] p-3 text-[11px] text-slate-700 dark:border-[#293548] dark:text-slate-300">
                                 {selectedApp.cvDocument.extractedText}
                               </pre>
                             </div>
                           )}
 
                           {aiQuestionsMap[selectedApp.id] && (
-                            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs dark:border-slate-800 dark:bg-slate-950">
-                              <h3 className="font-semibold text-slate-900 dark:text-white">
+                            <div className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3.5 text-xs dark:border-[#293548] dark:bg-[#0B1220]">
+                              <h3 className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                 Suggested Interview Questions (Advisory)
                               </h3>
                               <ul className="mt-2 space-y-2">
                                 {aiQuestionsMap[selectedApp.id].map((q) => (
                                   <li key={q.id}>
-                                    <span className="font-medium text-[#0F5C4D] dark:text-emerald-400">
+                                    <span className="font-medium text-[#2563EB] dark:text-[#60A5FA]">
                                       [{q.category}]
                                     </span>{' '}
                                     {q.question}
@@ -2071,7 +2161,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           )}
 
                           <div>
-                            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
                               Stage Transition History
                             </h3>
                             {selectedApp.history.length === 0 ? (
@@ -2081,14 +2171,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                 {selectedApp.history.map((h) => (
                                   <div
                                     key={h.id}
-                                    className="flex items-center justify-between rounded bg-slate-50 px-3 py-1.5 text-[11px] dark:bg-slate-950"
+                                    className="flex items-center justify-between rounded bg-[#F8FAFC] px-3 py-1.5 text-[11px] dark:bg-[#0B1220]"
                                   >
                                     <span>
                                       {h.fromStage ? `${h.fromStage} → ` : ''}
                                       <strong className="capitalize">{h.toStage}</strong>
                                       {h.note ? ` (${h.note})` : ''}
                                     </span>
-                                    <span className="font-mono text-slate-400">
+                                    <span className="font-mono text-slate-500 dark:text-slate-400">
                                       {new Date(h.createdAt).toLocaleString()}
                                     </span>
                                   </div>
@@ -2099,7 +2189,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         </div>
 
                         {/* Side Panel */}
-                        <div className="space-y-4 rounded-xl border border-slate-200 bg-slate-50 p-4 lg:col-span-5 dark:border-slate-800 dark:bg-slate-950">
+                        <div className="space-y-4 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 lg:col-span-5 dark:border-[#293548] dark:bg-[#0B1220]">
                           <div>
                             <label className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                               Application Stage
@@ -2111,7 +2201,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   onChange={(e) =>
                                     handleUpdateStage(selectedApp.id, e.target.value)
                                   }
-                                  className="w-full rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium capitalize dark:border-slate-700 dark:bg-slate-900"
+                                  className="w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-1.5 text-xs font-medium capitalize text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                 >
                                   {ATS_STAGES.map((s) => (
                                     <option key={s} value={s}>
@@ -2120,7 +2210,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   ))}
                                 </select>
                               ) : (
-                                <span className="rounded bg-white px-2.5 py-1 text-xs font-medium capitalize dark:bg-slate-900">
+                                <span className="rounded bg-white px-2.5 py-1 text-xs font-medium capitalize text-[#0F172A] dark:bg-[#151F30] dark:text-[#F1F5F9]">
                                   {selectedApp.stage}
                                 </span>
                               )}
@@ -2135,7 +2225,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   setSelectedAppId(null);
                                   onViewProfile(selectedApp.applicant.id);
                                 }}
-                                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900"
+                                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                               >
                                 <UserCheck className="h-3.5 w-3.5" />
                                 View Full Public Profile
@@ -2148,7 +2238,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   setSelectedAppId(null);
                                   onOpenConversation(selectedApp.applicant.id);
                                 }}
-                                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900"
+                                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                               >
                                 <MessageSquare className="h-3.5 w-3.5" />
                                 Message Candidate
@@ -2162,7 +2252,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   setSelectedAppId(null);
                                   setSubTab('interviews');
                                 }}
-                                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#0F5C4D] px-3 py-2 text-xs font-medium text-white"
+                                className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#2563EB] px-3 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                               >
                                 <Calendar className="h-3.5 w-3.5" />
                                 Schedule Interview
@@ -2172,7 +2262,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                               type="button"
                               onClick={() => handleGenerateInterviewQuestions(selectedApp.id)}
                               disabled={generatingQuestionsAppId === selectedApp.id}
-                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#0F5C4D] bg-white px-3 py-2 text-xs font-medium text-[#0F5C4D] dark:border-emerald-400 dark:bg-slate-900 dark:text-emerald-400"
+                              className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#2563EB] bg-white px-3 py-2 text-xs font-medium text-[#2563EB] hover:bg-[#2563EB]/10 dark:border-[#60A5FA] dark:bg-[#151F30] dark:text-[#60A5FA] dark:hover:bg-[#60A5FA]/15"
                             >
                               <Sparkles className="h-3.5 w-3.5" />
                               {generatingQuestionsAppId === selectedApp.id
@@ -2195,12 +2285,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                 }))
                               }
                               placeholder="Internal evaluation notes (invisible to candidate)..."
-                              className="mt-1.5 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-900"
+                              className="mt-1.5 w-full rounded-lg border border-[#E2E8F0] bg-white px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                             />
                             <button
                               type="button"
                               onClick={() => handleSaveAppNotes(selectedApp.id)}
-                              className="mt-2 w-full rounded-lg border border-slate-300 bg-white py-1.5 text-xs font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900"
+                              className="mt-2 w-full rounded-lg border border-[#E2E8F0] bg-white py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                             >
                               Save Internal Notes
                             </button>
@@ -2222,7 +2312,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       e.preventDefault();
                       handleSearchTalent(1);
                     }}
-                    className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+                    className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]"
                   >
                     <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
                       <input
@@ -2230,26 +2320,26 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         value={talentQ}
                         onChange={(e) => setTalentQ(e.target.value)}
                         placeholder="Title, education, keyword..."
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <input
                         type="text"
                         value={talentSkill}
                         onChange={(e) => setTalentSkill(e.target.value)}
                         placeholder="Required skill..."
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <input
                         type="text"
                         value={talentLocation}
                         onChange={(e) => setTalentLocation(e.target.value)}
                         placeholder="City or country..."
-                        className="rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <button
                         type="submit"
                         disabled={searchingTalent}
-                        className="rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white hover:bg-[#0c4a3e]"
+                        className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                       >
                         {searchingTalent ? 'Searching...' : 'Search Talent'}
                       </button>
@@ -2260,16 +2350,17 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           type="checkbox"
                           checked={talentOpenToWork}
                           onChange={(e) => setTalentOpenToWork(e.target.checked)}
+                          className="accent-[#2563EB] dark:accent-[#60A5FA]"
                         />
                         Open to work candidates only
                       </label>
                       {publishedJobs.length > 0 && (
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[11px] text-slate-500">Invite role:</span>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">Invite role:</span>
                           <select
                             value={inviteJobId}
                             onChange={(e) => setInviteJobId(Number(e.target.value))}
-                            className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                            className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                           >
                             {publishedJobs.map((j) => (
                               <option key={j.id} value={j.id}>
@@ -2282,9 +2373,9 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     </div>
                   </form>
 
-                  <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] bg-white dark:divide-[#293548] dark:border-[#293548] dark:bg-[#151F30]">
                     {talentResults.length === 0 ? (
-                      <p className="p-6 text-xs text-slate-500">
+                      <p className="p-6 text-xs text-slate-500 dark:text-slate-400">
                         No public profiles matched your search filters.
                       </p>
                     ) : (
@@ -2292,11 +2383,11 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         <div key={c.userId} className="flex flex-wrap items-start justify-between gap-4 p-4">
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
-                              <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                              <p className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                 {c.fullName}
                               </p>
                               {c.openToWork && (
-                                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-[#0F5C4D] dark:bg-emerald-950 dark:text-emerald-300">
+                                <span className="rounded bg-blue-50 px-1.5 py-0.5 text-[10px] font-medium text-[#2563EB] dark:bg-blue-950/60 dark:text-[#60A5FA]">
                                   Open to work
                                 </span>
                               )}
@@ -2304,7 +2395,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             <p className="text-xs text-slate-600 dark:text-slate-300">
                               {c.headline}
                             </p>
-                            <p className="mt-0.5 text-[11px] text-slate-500">
+                            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                               {c.location}, {c.country}
                             </p>
                             {c.skills.length > 0 && (
@@ -2319,7 +2410,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onViewProfile(c.userId)}
-                                className="rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                                className="rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                               >
                                 Profile
                               </button>
@@ -2328,7 +2419,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                               <button
                                 type="button"
                                 onClick={() => onOpenConversation(c.userId)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                               >
                                 <MessageSquare className="h-3.5 w-3.5" />
                                 Message
@@ -2338,7 +2429,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                               <button
                                 type="button"
                                 onClick={() => handleInviteCandidate(c.userId)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-[#0F5C4D] px-2.5 py-1.5 text-xs font-medium text-[#0F5C4D] hover:bg-emerald-50 dark:border-emerald-400 dark:text-emerald-400 dark:hover:bg-slate-800"
+                                className="inline-flex items-center gap-1 rounded-lg border border-[#2563EB] px-2.5 py-1.5 text-xs font-medium text-[#2563EB] hover:bg-[#2563EB]/10 dark:border-[#60A5FA] dark:text-[#60A5FA] dark:hover:bg-[#60A5FA]/15"
                               >
                                 <Send className="h-3.5 w-3.5" />
                                 Invite
@@ -2347,7 +2438,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={() => handleSaveToPool(c.userId)}
-                              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:border-slate-700 dark:hover:bg-slate-800"
+                              className="inline-flex items-center gap-1 rounded-lg border border-[#E2E8F0] px-2.5 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                             >
                               <FolderPlus className="h-3.5 w-3.5" />
                               Pool
@@ -2359,7 +2450,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                   </div>
 
                   {talentTotalPages > 1 && (
-                    <div className="flex items-center justify-between text-xs text-slate-500">
+                    <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
                       <span>
                         Showing page {talentPage} of {talentTotalPages} ({talentTotal} candidates)
                       </span>
@@ -2368,7 +2459,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           type="button"
                           disabled={talentPage <= 1}
                           onClick={() => handleSearchTalent(talentPage - 1)}
-                          className="rounded border border-slate-300 px-3 py-1 disabled:opacity-50 dark:border-slate-700"
+                          className="rounded border border-[#E2E8F0] px-3 py-1 text-[#0F172A] hover:bg-white disabled:opacity-50 dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#151F30]"
                         >
                           Previous
                         </button>
@@ -2376,7 +2467,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           type="button"
                           disabled={talentPage >= talentTotalPages}
                           onClick={() => handleSearchTalent(talentPage + 1)}
-                          className="rounded border border-slate-300 px-3 py-1 disabled:opacity-50 dark:border-slate-700"
+                          className="rounded border border-[#E2E8F0] px-3 py-1 text-[#0F172A] hover:bg-white disabled:opacity-50 dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#151F30]"
                         >
                           Next
                         </button>
@@ -2389,7 +2480,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 <div className="space-y-4 lg:col-span-4">
                   <form
                     onSubmit={handleCreatePool}
-                    className="space-y-2.5 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+                    className="space-y-2.5 rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]"
                   >
                     <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
                       Create Talent Pool
@@ -2400,24 +2491,24 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={newPoolName}
                       onChange={(e) => setNewPoolName(e.target.value)}
                       placeholder="Pool name (e.g., Backend Engineers)"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       type="text"
                       value={newPoolDesc}
                       onChange={(e) => setNewPoolDesc(e.target.value)}
                       placeholder="Description (optional)"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <button
                       type="submit"
-                      className="w-full rounded-lg bg-[#0F5C4D] py-2 text-xs font-medium text-white"
+                      className="w-full rounded-lg bg-[#2563EB] py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                     >
                       Create Pool
                     </button>
                   </form>
 
-                  <div className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+                  <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
                     <div className="flex items-center justify-between">
                       <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-600 dark:text-slate-300">
                         Active Pool
@@ -2426,7 +2517,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         <select
                           value={selectedPoolId}
                           onChange={(e) => setSelectedPoolId(Number(e.target.value))}
-                          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-950"
+                          className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                         >
                           {talentPools.map((p) => (
                             <option key={p.id} value={p.id}>
@@ -2438,29 +2529,33 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                     </div>
 
                     {talentPools.length === 0 ? (
-                      <p className="text-xs text-slate-500">No talent pools created yet.</p>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        No talent pools created yet.
+                      </p>
                     ) : (
                       (() => {
                         const activePool =
                           talentPools.find((p) => p.id === selectedPoolId) || talentPools[0];
                         return activePool.members.length === 0 ? (
-                          <p className="text-xs text-slate-500">
+                          <p className="text-xs text-slate-500 dark:text-slate-400">
                             No candidates saved to "{activePool.name}" yet.
                           </p>
                         ) : (
-                          <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                          <div className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                             {activePool.members.map((m) => (
                               <div key={m.id} className="flex items-center justify-between gap-2 py-2.5 text-xs">
                                 <div className="min-w-0">
-                                  <p className="truncate font-semibold text-slate-900 dark:text-white">
+                                  <p className="truncate font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                     {m.fullName}
                                   </p>
-                                  <p className="truncate text-[11px] text-slate-500">{m.headline}</p>
+                                  <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                                    {m.headline}
+                                  </p>
                                 </div>
                                 <button
                                   type="button"
                                   onClick={() => handleRemoveFromPool(activePool.id, m.id)}
-                                  className="text-slate-400 hover:text-red-600"
+                                  className="text-slate-400 hover:text-red-600 dark:hover:text-red-400"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
                                 </button>
@@ -2481,16 +2576,16 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 {canMoveStages && (
                   <form
                     onSubmit={handleScheduleInterview}
-                    className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+                    className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-5 lg:col-span-5 dark:border-[#293548] dark:bg-[#151F30]"
                   >
-                    <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                    <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                       Schedule Candidate Interview
                     </h3>
                     <select
                       required
                       value={interviewAppId}
                       onChange={(e) => setInterviewAppId(Number(e.target.value))}
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="">Select applicant...</option>
                       {applications.map((a) => (
@@ -2504,7 +2599,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       onChange={(e) =>
                         setInterviewType(e.target.value as 'video' | 'in_person' | 'phone')
                       }
-                      className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     >
                       <option value="video">Video Interview</option>
                       <option value="in_person">In-Person Interview</option>
@@ -2515,25 +2610,25 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       required
                       value={interviewDateTime}
                       onChange={(e) => setInterviewDateTime(e.target.value)}
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       type="text"
                       value={interviewLocationOrLink}
                       onChange={(e) => setInterviewLocationOrLink(e.target.value)}
                       placeholder="Meeting link or office address"
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <textarea
                       rows={3}
                       value={interviewNotes}
                       onChange={(e) => setInterviewNotes(e.target.value)}
                       placeholder="Instructions or interview focus notes..."
-                      className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                      className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <button
                       type="submit"
-                      className="w-full rounded-lg bg-[#0F5C4D] py-2 text-xs font-medium text-white hover:bg-[#0c4a3e]"
+                      className="w-full rounded-lg bg-[#2563EB] py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                     >
                       Schedule & Notify Candidate
                     </button>
@@ -2541,18 +2636,18 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 )}
 
                 <div className={`space-y-3 ${canMoveStages ? 'lg:col-span-7' : 'lg:col-span-12'}`}>
-                  <div className="flex items-center justify-between rounded-xl border border-slate-200 bg-white px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900">
-                    <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                  <div className="flex items-center justify-between rounded-xl border border-[#E2E8F0] bg-white px-4 py-2.5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <span className="text-xs font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                       Scheduled Interviews ({interviews.length})
                     </span>
-                    <div className="flex gap-1 rounded-lg bg-slate-100 p-1 dark:bg-slate-800">
+                    <div className="flex gap-1 rounded-lg bg-[#F8FAFC] p-1 dark:bg-[#0B1220]">
                       <button
                         type="button"
                         onClick={() => setInterviewViewMode('list')}
-                        className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           interviewViewMode === 'list'
-                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
-                            : 'text-slate-600 dark:text-slate-300'
+                            ? 'bg-white text-[#0F172A] shadow-sm dark:bg-[#151F30] dark:text-[#F1F5F9]'
+                            : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
                         List
@@ -2560,10 +2655,10 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => setInterviewViewMode('calendar')}
-                        className={`rounded px-2.5 py-1 text-[11px] font-medium ${
+                        className={`rounded px-2.5 py-1 text-[11px] font-medium transition-colors ${
                           interviewViewMode === 'calendar'
-                            ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-900 dark:text-white'
-                            : 'text-slate-600 dark:text-slate-300'
+                            ? 'bg-white text-[#0F172A] shadow-sm dark:bg-[#151F30] dark:text-[#F1F5F9]'
+                            : 'text-slate-600 dark:text-slate-400'
                         }`}
                       >
                         Agenda Calendar
@@ -2574,30 +2669,30 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                   {interviewViewMode === 'calendar' ? (
                     <div className="space-y-3">
                       {Object.keys(groupedInterviewsByDate).length === 0 ? (
-                        <div className="rounded-xl border border-slate-200 bg-white p-6 text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+                        <div className="rounded-xl border border-[#E2E8F0] bg-white p-6 text-xs text-slate-500 dark:border-[#293548] dark:bg-[#151F30] dark:text-slate-400">
                           No interviews scheduled yet.
                         </div>
                       ) : (
                         Object.entries(groupedInterviewsByDate).map(([dayLabel, dayItems]) => (
                           <div
                             key={dayLabel}
-                            className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"
+                            className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]"
                           >
-                            <h4 className="border-b border-slate-100 pb-2 text-xs font-semibold text-[#0F5C4D] dark:border-slate-800 dark:text-emerald-400">
+                            <h4 className="border-b border-[#E2E8F0] pb-2 text-xs font-semibold text-[#2563EB] dark:border-[#293548] dark:text-[#60A5FA]">
                               {dayLabel}
                             </h4>
-                            <div className="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+                            <div className="mt-2 divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                               {dayItems.map((iv) => (
                                 <div key={iv.id} className="flex items-center justify-between py-2 text-xs">
                                   <div>
-                                    <p className="font-semibold text-slate-900 dark:text-white">
+                                    <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                       {new Date(iv.scheduledAt).toLocaleTimeString([], {
                                         hour: '2-digit',
                                         minute: '2-digit',
                                       })}{' '}
                                       — {iv.candidateName} ({iv.jobTitle})
                                     </p>
-                                    <p className="text-[11px] text-slate-500">
+                                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
                                       <span className="capitalize">
                                         {iv.interviewType.replace('_', ' ')}
                                       </span>
@@ -2621,12 +2716,12 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                           )
                                         )
                                       }
-                                      className="inline-flex items-center gap-1 rounded border border-slate-300 px-2 py-0.5 text-[11px] hover:bg-slate-50 dark:border-slate-700"
+                                      className="inline-flex items-center gap-1 rounded border border-[#E2E8F0] px-2 py-0.5 text-[11px] text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                                     >
                                       <Calendar className="h-3 w-3" />
                                       .ics
                                     </button>
-                                    <span className="rounded bg-slate-100 px-2 py-0.5 text-[11px] capitalize dark:bg-slate-800">
+                                    <span className="rounded bg-[#F8FAFC] px-2 py-0.5 text-[11px] capitalize text-slate-700 dark:bg-[#0B1220] dark:text-slate-300">
                                       {iv.status}
                                     </span>
                                   </div>
@@ -2638,18 +2733,20 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       )}
                     </div>
                   ) : (
-                    <div className="divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900">
+                    <div className="divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] bg-white dark:divide-[#293548] dark:border-[#293548] dark:bg-[#151F30]">
                       {interviews.length === 0 ? (
-                        <p className="p-6 text-xs text-slate-500">No interviews scheduled yet.</p>
+                        <p className="p-6 text-xs text-slate-500 dark:text-slate-400">
+                          No interviews scheduled yet.
+                        </p>
                       ) : (
                         interviews.map((iv) => (
                           <div key={iv.id} className="space-y-2.5 p-4 text-xs">
                             <div className="flex flex-wrap items-start justify-between gap-2">
                               <div>
-                                <p className="text-sm font-semibold text-slate-900 dark:text-white">
+                                <p className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                                   {iv.candidateName} — {iv.jobTitle}
                                 </p>
-                                <p className="text-slate-500">
+                                <p className="text-slate-500 dark:text-slate-400">
                                   {new Date(iv.scheduledAt).toLocaleString()} ·{' '}
                                   <span className="capitalize">
                                     {iv.interviewType.replace('_', ' ')}
@@ -2674,7 +2771,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                       )
                                     )
                                   }
-                                  className="inline-flex items-center gap-1 rounded border border-[#0F5C4D] px-2 py-1 text-[11px] font-medium text-[#0F5C4D] hover:bg-emerald-50 dark:border-emerald-400 dark:text-emerald-400 dark:hover:bg-slate-800"
+                                  className="inline-flex items-center gap-1 rounded border border-[#2563EB] px-2 py-1 text-[11px] font-medium text-[#2563EB] hover:bg-[#2563EB]/10 dark:border-[#60A5FA] dark:text-[#60A5FA] dark:hover:bg-[#60A5FA]/15"
                                 >
                                   <Calendar className="h-3 w-3" />
                                   Calendar (.ics)
@@ -2687,7 +2784,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                       setRescheduleDateTime(iv.scheduledAt.slice(0, 16));
                                       setRescheduleLink(iv.locationOrLink || '');
                                     }}
-                                    className="rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-50 dark:border-slate-700"
+                                    className="rounded border border-[#E2E8F0] px-2 py-1 text-[11px] text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                                   >
                                     Reschedule
                                   </button>
@@ -2697,7 +2794,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   onChange={(e) =>
                                     handleUpdateInterview(iv.id, { status: e.target.value })
                                   }
-                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] capitalize dark:border-slate-700 dark:bg-slate-950"
+                                  className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] capitalize text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                 >
                                   <option value="scheduled">Scheduled</option>
                                   <option value="completed">Completed</option>
@@ -2708,7 +2805,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                   onChange={(e) =>
                                     handleUpdateInterview(iv.id, { outcome: e.target.value })
                                   }
-                                  className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] capitalize dark:border-slate-700 dark:bg-slate-950"
+                                  className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] capitalize text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                 >
                                   <option value="pending">Outcome: Pending</option>
                                   <option value="pass">Pass</option>
@@ -2719,19 +2816,19 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             </div>
 
                             {rescheduleId === iv.id && (
-                              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 p-2.5 dark:border-slate-800 dark:bg-slate-950">
+                              <div className="flex flex-wrap items-center gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-2.5 dark:border-[#293548] dark:bg-[#0B1220]">
                                 <input
                                   type="datetime-local"
                                   value={rescheduleDateTime}
                                   onChange={(e) => setRescheduleDateTime(e.target.value)}
-                                  className="rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                                  className="rounded border border-[#E2E8F0] bg-white px-2 py-1 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                 />
                                 <input
                                   type="text"
                                   value={rescheduleLink}
                                   onChange={(e) => setRescheduleLink(e.target.value)}
                                   placeholder="Updated link or address"
-                                  className="min-w-0 flex-1 rounded border border-slate-300 px-2 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                                  className="min-w-0 flex-1 rounded border border-[#E2E8F0] bg-white px-2 py-1 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                                 />
                                 <button
                                   type="button"
@@ -2741,7 +2838,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                       locationOrLink: rescheduleLink,
                                     })
                                   }
-                                  className="rounded bg-[#0F5C4D] px-3 py-1 text-xs font-medium text-white"
+                                  className="rounded bg-[#2563EB] px-3 py-1 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                                 >
                                   Save New Time
                                 </button>
@@ -2757,7 +2854,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                 }
                               }}
                               placeholder="Add interview evaluation feedback (auto-saves on blur)..."
-                              className="w-full rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs dark:border-slate-800 dark:bg-slate-950"
+                              className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-1.5 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                             />
                           </div>
                         ))
@@ -2772,36 +2869,38 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
             {subTab === 'analytics' && analytics && (
               <div className="space-y-6">
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-                  <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                    <p className="text-xs text-slate-500">Shortlist Conversion Rate</p>
-                    <p className="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-white">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Shortlist Conversion Rate</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
                       {analytics.conversionRates.shortlistRate}%
                     </p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                    <p className="text-xs text-slate-500">Interview Conversion Rate</p>
-                    <p className="mt-1 font-mono text-2xl font-bold text-slate-900 dark:text-white">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Interview Conversion Rate</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#0F172A] dark:text-[#F1F5F9]">
                       {analytics.conversionRates.interviewRate}%
                     </p>
                   </div>
-                  <div className="rounded-xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
-                    <p className="text-xs text-slate-500">Hire Conversion Rate</p>
-                    <p className="mt-1 font-mono text-2xl font-bold text-[#0F5C4D] dark:text-emerald-400">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-4 dark:border-[#293548] dark:bg-[#151F30]">
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Hire Conversion Rate</p>
+                    <p className="mt-1 font-mono text-2xl font-bold text-[#2563EB] dark:text-[#60A5FA]">
                       {analytics.conversionRates.hireRate}%
                     </p>
                   </div>
                 </div>
 
-                <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                  <h3 className="border-b border-slate-200 pb-3 text-sm font-semibold text-slate-900 dark:border-slate-800 dark:text-white">
+                <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                  <h3 className="border-b border-[#E2E8F0] pb-3 text-sm font-semibold text-[#0F172A] dark:border-[#293548] dark:text-[#F1F5F9]">
                     Vacancy Performance Report
                   </h3>
                   {analytics.byJob.length === 0 ? (
-                    <p className="py-4 text-xs text-slate-500">No job metrics recorded yet.</p>
+                    <p className="py-4 text-xs text-slate-500 dark:text-slate-400">
+                      No job metrics recorded yet.
+                    </p>
                   ) : (
                     <div className="mt-3 overflow-x-auto">
                       <table className="w-full text-left text-xs">
-                        <thead className="border-b border-slate-200 text-slate-500 dark:border-slate-800">
+                        <thead className="border-b border-[#E2E8F0] text-slate-500 dark:border-[#293548] dark:text-slate-400">
                           <tr>
                             <th className="py-2 pr-4 font-medium">Vacancy</th>
                             <th className="py-2 pr-4 font-medium">Department</th>
@@ -2811,10 +2910,10 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                             <th className="py-2 font-medium">Hired</th>
                           </tr>
                         </thead>
-                        <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                        <tbody className="divide-y divide-[#E2E8F0] dark:divide-[#293548]">
                           {analytics.byJob.map((row) => (
                             <tr key={row.id}>
-                              <td className="py-2.5 pr-4 font-medium text-slate-900 dark:text-white">
+                              <td className="py-2.5 pr-4 font-medium text-[#0F172A] dark:text-[#F1F5F9]">
                                 {row.title}
                               </td>
                               <td className="py-2.5 pr-4 text-slate-600 dark:text-slate-300">
@@ -2835,20 +2934,20 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                 </div>
 
                 {analytics.byDepartment.length > 0 && (
-                  <div className="rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900">
-                    <h3 className="border-b border-slate-200 pb-3 text-sm font-semibold text-slate-900 dark:border-slate-800 dark:text-white">
+                  <div className="rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]">
+                    <h3 className="border-b border-[#E2E8F0] pb-3 text-sm font-semibold text-[#0F172A] dark:border-[#293548] dark:text-[#F1F5F9]">
                       Department Activity Summary
                     </h3>
                     <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
                       {analytics.byDepartment.map((dept) => (
                         <div
                           key={dept.department}
-                          className="rounded-lg border border-slate-200 p-3 text-xs dark:border-slate-800"
+                          className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3 text-xs dark:border-[#293548] dark:bg-[#0B1220]"
                         >
-                          <p className="font-semibold text-slate-900 dark:text-white">
+                          <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                             {dept.department}
                           </p>
-                          <p className="mt-1 text-slate-500">
+                          <p className="mt-1 text-slate-500 dark:text-slate-400">
                             {dept.jobs} roles · {dept.applicants} applications
                           </p>
                         </div>
@@ -2864,14 +2963,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
               <div className="space-y-6">
                 <form
                   onSubmit={handleUpdateCompany}
-                  className="space-y-4 rounded-xl border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                  className="space-y-4 rounded-xl border border-[#E2E8F0] bg-white p-5 dark:border-[#293548] dark:bg-[#151F30]"
                 >
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-3 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E2E8F0] pb-3 dark:border-[#293548]">
                     <div>
-                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Company Information & Verification
                       </h3>
-                      <p className="text-xs text-slate-500">
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
                         Verification status:{' '}
                         <span className="font-medium capitalize">
                           {selectedOrg.verificationStatus}
@@ -2888,7 +2987,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           setMessage('Verification request submitted.');
                           await refreshSession();
                         }}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-medium dark:border-slate-700"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-[#E2E8F0] px-3 py-1.5 text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                       >
                         <ShieldCheck className="h-3.5 w-3.5" />
                         Request Verification
@@ -2904,7 +3003,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={editOrgName}
                       onChange={(e) => setEditOrgName(e.target.value)}
                       placeholder="Company Name"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-70 dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none disabled:opacity-70 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       type="text"
@@ -2912,7 +3011,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={editOrgIndustry}
                       onChange={(e) => setEditOrgIndustry(e.target.value)}
                       placeholder="Industry"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-70 dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none disabled:opacity-70 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       type="text"
@@ -2920,7 +3019,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={editOrgLocation}
                       onChange={(e) => setEditOrgLocation(e.target.value)}
                       placeholder="City"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-70 dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none disabled:opacity-70 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       type="text"
@@ -2928,7 +3027,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={editOrgCountry}
                       onChange={(e) => setEditOrgCountry(e.target.value)}
                       placeholder="Country"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-70 dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none disabled:opacity-70 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       type="text"
@@ -2936,7 +3035,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={editOrgWebsite}
                       onChange={(e) => setEditOrgWebsite(e.target.value)}
                       placeholder="Website"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-70 dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none disabled:opacity-70 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <input
                       type="text"
@@ -2944,7 +3043,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={editOrgSize}
                       onChange={(e) => setEditOrgSize(e.target.value)}
                       placeholder="Company Size"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-70 dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none disabled:opacity-70 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                     <textarea
                       rows={3}
@@ -2952,14 +3051,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       value={editOrgDesc}
                       onChange={(e) => setEditOrgDesc(e.target.value)}
                       placeholder="Company description"
-                      className="rounded-lg border border-slate-300 px-3 py-2 text-xs disabled:opacity-70 sm:col-span-2 dark:border-slate-700 dark:bg-slate-950"
+                      className="rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none disabled:opacity-70 sm:col-span-2 dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                     />
                   </div>
                   {canManageCompany && (
                     <div className="flex justify-end">
                       <button
                         type="submit"
-                        className="rounded-lg bg-[#0F5C4D] px-4 py-2 text-xs font-medium text-white"
+                        className="rounded-lg bg-[#2563EB] px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                       >
                         Save Company Profile
                       </button>
@@ -2971,9 +3070,9 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                   {canManageCompany && (
                     <form
                       onSubmit={handleAddMember}
-                      className="space-y-3 rounded-xl border border-slate-200 bg-white p-5 lg:col-span-5 dark:border-slate-800 dark:bg-slate-900"
+                      className="space-y-3 rounded-xl border border-[#E2E8F0] bg-white p-5 lg:col-span-5 dark:border-[#293548] dark:bg-[#151F30]"
                     >
-                      <h3 className="text-sm font-semibold text-slate-900 dark:text-white">
+                      <h3 className="text-sm font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                         Invite HR Team Member
                       </h3>
                       <input
@@ -2982,7 +3081,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                         value={memberEmail}
                         onChange={(e) => setMemberEmail(e.target.value)}
                         placeholder="Colleague's registered ResuMind email"
-                        className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:bg-white focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       />
                       <select
                         value={memberRole}
@@ -2996,7 +3095,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                               | 'viewer'
                           )
                         }
-                        className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950"
+                        className="w-full rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                       >
                         <option value="recruiter">Recruiter (Vacancies, pools & applicants)</option>
                         <option value="admin">HR Administrator (Company & team management)</option>
@@ -3010,7 +3109,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       </select>
                       <button
                         type="submit"
-                        className="w-full rounded-lg bg-[#0F5C4D] py-2 text-xs font-medium text-white"
+                        className="w-full rounded-lg bg-[#2563EB] py-2 text-xs font-medium text-white transition-colors hover:bg-[#1D4ED8] dark:bg-[#60A5FA] dark:text-[#0B1220] dark:hover:bg-[#93C5FD]"
                       >
                         Add Team Member
                       </button>
@@ -3018,7 +3117,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                   )}
 
                   <div
-                    className={`divide-y divide-slate-200 rounded-xl border border-slate-200 bg-white dark:divide-slate-800 dark:border-slate-800 dark:bg-slate-900 ${
+                    className={`divide-y divide-[#E2E8F0] rounded-xl border border-[#E2E8F0] bg-white dark:divide-[#293548] dark:border-[#293548] dark:bg-[#151F30] ${
                       canManageCompany ? 'lg:col-span-7' : 'lg:col-span-12'
                     }`}
                   >
@@ -3026,10 +3125,10 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                       <div key={m.id} className="space-y-2 p-4 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div>
-                            <p className="font-semibold text-slate-900 dark:text-white">
+                            <p className="font-semibold text-[#0F172A] dark:text-[#F1F5F9]">
                               {m.fullName}
                             </p>
-                            <p className="text-slate-500">
+                            <p className="text-slate-500 dark:text-slate-400">
                               {m.email} ·{' '}
                               <span className="capitalize">{m.role.replace('_', ' ')}</span>
                               {m.status === 'suspended' ? ' · Suspended' : ''}
@@ -3042,7 +3141,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                 onChange={(e) =>
                                   handleUpdateMember(m.id, { role: e.target.value })
                                 }
-                                className="rounded border border-slate-300 bg-white px-2 py-1 text-[11px] dark:border-slate-700 dark:bg-slate-950"
+                                className="rounded border border-[#E2E8F0] bg-[#F8FAFC] px-2 py-1 text-[11px] text-[#0F172A] focus:border-[#2563EB] focus:outline-none dark:border-[#293548] dark:bg-[#0B1220] dark:text-[#F1F5F9] dark:focus:border-[#60A5FA]"
                               >
                                 <option value="admin">HR Admin</option>
                                 <option value="recruiter">Recruiter</option>
@@ -3057,14 +3156,14 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                                     status: m.status === 'suspended' ? 'active' : 'suspended',
                                   })
                                 }
-                                className="rounded border border-slate-300 px-2 py-1 text-[11px] hover:bg-slate-50 dark:border-slate-700"
+                                className="rounded border border-[#E2E8F0] px-2 py-1 text-[11px] text-[#0F172A] hover:bg-[#F8FAFC] dark:border-[#293548] dark:text-[#F1F5F9] dark:hover:bg-[#0B1220]"
                               >
                                 {m.status === 'suspended' ? 'Activate' : 'Suspend'}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setConfirmRemoveMemberId(m.id)}
-                                className="text-slate-400 hover:text-red-600"
+                                className="text-slate-400 hover:text-red-600 dark:hover:text-red-400"
                                 title="Remove member"
                               >
                                 <Trash2 className="h-4 w-4" />
@@ -3073,13 +3172,13 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
                           )}
                         </div>
                         {confirmRemoveMemberId === m.id && (
-                          <div className="flex items-center justify-between rounded bg-red-50 px-3 py-2 text-[11px] text-red-800 dark:bg-red-950 dark:text-red-200">
+                          <div className="flex items-center justify-between rounded bg-red-50 px-3 py-2 text-[11px] text-red-800 dark:bg-red-950/60 dark:text-red-200">
                             <span>Remove {m.fullName} from this company workspace?</span>
                             <div className="flex gap-2">
                               <button
                                 type="button"
                                 onClick={() => setConfirmRemoveMemberId(null)}
-                                className="rounded border border-slate-300 bg-white px-2 py-0.5 text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                                className="rounded border border-[#E2E8F0] bg-white px-2 py-0.5 text-[#0F172A] dark:border-[#293548] dark:bg-[#151F30] dark:text-[#F1F5F9]"
                               >
                                 Cancel
                               </button>
@@ -3103,7 +3202,7 @@ export const EmployerWorkspaceView: React.FC<EmployerWorkspaceProps> = ({
         </div>
       ) : (
         !showNewOrg && (
-          <div className="rounded-xl border border-slate-200 bg-white p-8 text-center dark:border-slate-800 dark:bg-slate-900">
+          <div className="rounded-xl border border-[#E2E8F0] bg-white p-8 text-center dark:border-[#293548] dark:bg-[#151F30]">
             <p className="text-sm text-slate-600 dark:text-slate-400">
               Create an organization workspace to publish jobs and manage recruitment pipelines.
             </p>

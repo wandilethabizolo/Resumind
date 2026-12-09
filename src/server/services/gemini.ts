@@ -1,6 +1,6 @@
 import { GoogleGenAI, Type } from '@google/genai';
-import { and, count, eq, gte } from 'drizzle-orm';
-import { db, runQuery } from '../../db/index.ts';
+import { and, eq, gte } from 'drizzle-orm';
+import { db, getDatabaseConnectionInfo } from '../../db/index.ts';
 import { aiUsageEvents } from '../../db/schema.ts';
 
 function getAiClient(): GoogleGenAI {
@@ -22,6 +22,7 @@ export const FAIR_USE_LIMIT_PER_HOUR = 40;
 export const FAIR_USE_LIMIT_PER_DAY = 120;
 
 const inFlightAiUsers = new Set<number>();
+const aiUsageHistory = new Map<number, number[]>();
 
 export async function withAiConcurrencyLock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
   if (inFlightAiUsers.has(userId)) {
@@ -48,25 +49,47 @@ export interface FairUseStats {
   dailyRemaining: number;
 }
 
+function getRecentMemoryTimestamps(userId: number): number[] {
+  const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
+  const recent = (aiUsageHistory.get(userId) || []).filter((ts) => ts >= oneDayAgo);
+  if (recent.length === 0) {
+    aiUsageHistory.delete(userId);
+  } else {
+    aiUsageHistory.set(userId, recent);
+  }
+  return recent;
+}
+
 export async function getAiFairUseStats(userId: number): Promise<FairUseStats> {
-  const oneHourAgo = new Date(Date.now() - 60 * 60 * 1000);
-  const oneDayAgo = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const [hourlyRows, dailyRows] = await Promise.all([
-    runQuery('ai.fairUseHourCount', () =>
-      db
-        .select({ total: count() })
+  const nowMs = Date.now();
+  const oneHourAgo = new Date(nowMs - 60 * 60 * 1000);
+  const oneDayAgo = new Date(nowMs - 24 * 60 * 60 * 1000);
+
+  if (getDatabaseConnectionInfo().mode === 'database_url') {
+    try {
+      const rows = await db
+        .select({ createdAt: aiUsageEvents.createdAt })
         .from(aiUsageEvents)
-        .where(and(eq(aiUsageEvents.userId, userId), gte(aiUsageEvents.createdAt, oneHourAgo)))
-    ),
-    runQuery('ai.fairUseDayCount', () =>
-      db
-        .select({ total: count() })
-        .from(aiUsageEvents)
-        .where(and(eq(aiUsageEvents.userId, userId), gte(aiUsageEvents.createdAt, oneDayAgo)))
-    ),
-  ]);
-  const used = Number(hourlyRows[0]?.total ?? 0);
-  const dailyUsed = Number(dailyRows[0]?.total ?? 0);
+        .where(and(eq(aiUsageEvents.userId, userId), gte(aiUsageEvents.createdAt, oneDayAgo)));
+
+      const dailyUsed = rows.length;
+      const used = rows.filter((r) => r.createdAt >= oneHourAgo).length;
+      return {
+        used,
+        limit: FAIR_USE_LIMIT_PER_HOUR,
+        remaining: Math.max(0, FAIR_USE_LIMIT_PER_HOUR - used),
+        dailyUsed,
+        dailyLimit: FAIR_USE_LIMIT_PER_DAY,
+        dailyRemaining: Math.max(0, FAIR_USE_LIMIT_PER_DAY - dailyUsed),
+      };
+    } catch {
+      // Fallback to in-memory counter if database is temporarily unreachable
+    }
+  }
+
+  const recent = getRecentMemoryTimestamps(userId);
+  const used = recent.filter((ts) => ts >= oneHourAgo.getTime()).length;
+  const dailyUsed = recent.length;
   return {
     used,
     limit: FAIR_USE_LIMIT_PER_HOUR,
@@ -77,7 +100,11 @@ export async function getAiFairUseStats(userId: number): Promise<FairUseStats> {
   };
 }
 
-export async function enforceAiFairUse(userId: number, feature: string): Promise<FairUseStats> {
+export async function enforceAiFairUse(
+  userId: number,
+  feature: string,
+  metadata: Record<string, unknown> = {}
+): Promise<FairUseStats> {
   const stats = await getAiFairUseStats(userId);
   if (stats.used >= FAIR_USE_LIMIT_PER_HOUR) {
     const err = new Error(
@@ -94,9 +121,23 @@ export async function enforceAiFairUse(userId: number, feature: string): Promise
     throw err;
   }
 
-  await runQuery('ai.fairUseLog', () =>
-    db.insert(aiUsageEvents).values({ userId, feature })
-  );
+  if (getDatabaseConnectionInfo().mode === 'database_url') {
+    try {
+      await db.insert(aiUsageEvents).values({
+        userId,
+        feature: feature.slice(0, 80),
+        metadata,
+      });
+    } catch {
+      const recent = getRecentMemoryTimestamps(userId);
+      recent.push(Date.now());
+      aiUsageHistory.set(userId, recent);
+    }
+  } else {
+    const recent = getRecentMemoryTimestamps(userId);
+    recent.push(Date.now());
+    aiUsageHistory.set(userId, recent);
+  }
 
   return {
     used: stats.used + 1,

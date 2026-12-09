@@ -1,5 +1,5 @@
 import { Request } from 'express';
-import { db, runQuery } from '../../db/index.ts';
+import { db, getDatabaseConnectionInfo } from '../../db/index.ts';
 import { auditEvents } from '../../db/schema.ts';
 
 export function getClientIp(req: Request): string {
@@ -17,19 +17,23 @@ export async function recordAuditEvent(params: {
   targetId?: number | null;
   metadata?: Record<string, unknown>;
   ipAddress?: string;
-}) {
+}): Promise<void> {
+  if (getDatabaseConnectionInfo().mode !== 'database_url') {
+    return;
+  }
   try {
-    await runQuery('audit.insert', () =>
-      db.insert(auditEvents).values({
-        actorId: params.actorId,
-        action: params.action,
-        targetType: params.targetType ?? 'system',
-        targetId: params.targetId ?? null,
-        metadata: params.metadata ?? {},
-        ipAddress: params.ipAddress ?? '',
-      })
-    );
+    await db.insert(auditEvents).values({
+      actorId: params.actorId ?? null,
+      action: params.action.slice(0, 160),
+      targetType: (params.targetType || 'system').slice(0, 80),
+      targetId: params.targetId ?? null,
+      metadata: params.metadata || {},
+      ipAddress: (params.ipAddress || '').slice(0, 120),
+    });
   } catch (err) {
-    console.error('Audit log insert failed:', err);
+    console.warn(
+      'Audit event persistence failed:',
+      err instanceof Error ? err.message : String(err)
+    );
   }
 }

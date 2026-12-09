@@ -1,0 +1,704 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Private authenticated user account and MFA state",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "numericId": { "type": "integer" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "role": { "type": "string", "enum": ["user", "moderator", "admin", "superadmin"] },
+        "accountType": { "type": "string", "enum": ["professional", "student", "recruiter", "company_admin"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "mfaEnabled": { "type": "boolean" },
+        "emailVerified": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "numericId", "email", "fullName", "role", "status", "mfaEnabled", "emailVerified", "createdAt", "updatedAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Professional profile visible to members according to visibility setting",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "headline": { "type": "string", "maxLength": 220 },
+        "about": { "type": "string", "maxLength": 4000 },
+        "location": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "currentPosition": { "type": "string", "maxLength": 160 },
+        "avatarUrl": { "type": "string", "maxLength": 200000 },
+        "coverUrl": { "type": "string", "maxLength": 250000 },
+        "website": { "type": "string", "maxLength": 300 },
+        "linkedinUrl": { "type": "string", "maxLength": 300 },
+        "githubUrl": { "type": "string", "maxLength": 300 },
+        "visibility": { "type": "string", "enum": ["public", "connections", "private"] },
+        "showEmail": { "type": "boolean" },
+        "contactEmail": { "type": "string", "maxLength": 254 },
+        "openToWork": { "type": "boolean" },
+        "readReceiptsEnabled": { "type": "boolean" },
+        "experiences": { "type": "array" },
+        "education": { "type": "array" },
+        "skills": { "type": "array" },
+        "certificates": { "type": "array" },
+        "projects": { "type": "array" },
+        "achievements": { "type": "array" },
+        "languages": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "uid", "userId", "fullName", "headline", "visibility", "openToWork", "createdAt", "updatedAt"]
+    },
+    "Organization": {
+      "title": "Organization",
+      "description": "Employer workspace and company profile",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "name": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "industry": { "type": "string", "maxLength": 100 },
+        "location": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "website": { "type": "string", "maxLength": 300 },
+        "description": { "type": "string", "maxLength": 4000 },
+        "logoUrl": { "type": "string", "maxLength": 100000 },
+        "coverUrl": { "type": "string", "maxLength": 100000 },
+        "size": { "type": "string", "maxLength": 80 },
+        "verified": { "type": "boolean" },
+        "verificationStatus": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "status": { "type": "string", "enum": ["active", "suspended"] },
+        "createdByUid": { "type": "string", "maxLength": 128 },
+        "createdById": { "type": "integer" },
+        "memberUids": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "slug", "verified", "verificationStatus", "status", "createdByUid", "createdById", "memberUids", "createdAt", "updatedAt"]
+    },
+    "OrgMember": {
+      "title": "OrgMember",
+      "description": "Membership record linking a user to an employer organization",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "organizationDocId": { "type": "string", "maxLength": 128 },
+        "orgCreatorUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "uid": { "type": "string", "maxLength": 128 },
+        "fullName": { "type": "string", "maxLength": 120 },
+        "headline": { "type": "string", "maxLength": 220 },
+        "role": { "type": "string", "enum": ["owner", "admin", "recruiter", "hiring_manager", "interviewer", "viewer"] },
+        "status": { "type": "string", "enum": ["active", "invited", "removed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "organizationDocId", "orgCreatorUid", "userId", "uid", "role", "status", "createdAt", "updatedAt"]
+    },
+    "FeedPost": {
+      "title": "FeedPost",
+      "description": "Community feed post authored by a verified member",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "authorId": { "type": "integer" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "authorHeadline": { "type": "string", "maxLength": 220 },
+        "authorAvatar": { "type": "string", "maxLength": 200000 },
+        "authorLocation": { "type": "string", "maxLength": 120 },
+        "organizationId": { "type": "integer" },
+        "content": { "type": "string", "minLength": 1, "maxLength": 5000 },
+        "imageUrl": { "type": "string", "maxLength": 450000 },
+        "videoUrl": { "type": "string", "maxLength": 1000 },
+        "videoDurationSeconds": { "type": "integer" },
+        "topic": { "type": "string", "maxLength": 80 },
+        "postType": { "type": "string", "enum": ["update", "achievement", "article", "repost"] },
+        "repostOfId": { "type": "integer" },
+        "visibility": { "type": "string", "enum": ["public", "connections"] },
+        "moderationStatus": { "type": "string", "enum": ["approved", "flagged", "removed"] },
+        "viewsCount": { "type": "integer" },
+        "clicksCount": { "type": "integer" },
+        "commentCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "authorId", "authorUid", "authorName", "content", "topic", "postType", "visibility", "moderationStatus", "viewsCount", "clicksCount", "commentCount", "createdAt", "updatedAt"]
+    },
+    "PostReaction": {
+      "title": "PostReaction",
+      "description": "Single reaction by a user on a feed post",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "integer" },
+        "postDocId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "type": { "type": "string", "enum": ["like", "love", "celebrate", "support", "insightful", "funny", "dislike", "hate"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "postDocId", "uid", "userId", "type", "createdAt"]
+    },
+    "SavedPost": {
+      "title": "SavedPost",
+      "description": "Bookmarked feed post for a user",
+      "type": "object",
+      "properties": {
+        "postId": { "type": "integer" },
+        "postDocId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["postId", "postDocId", "uid", "userId", "createdAt"]
+    },
+    "PostComment": {
+      "title": "PostComment",
+      "description": "Comment or reply on a feed post",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "postId": { "type": "integer" },
+        "postDocId": { "type": "string", "maxLength": 128 },
+        "authorId": { "type": "integer" },
+        "authorUid": { "type": "string", "maxLength": 128 },
+        "authorName": { "type": "string", "maxLength": 120 },
+        "authorHeadline": { "type": "string", "maxLength": 220 },
+        "authorAvatar": { "type": "string", "maxLength": 200000 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 2000 },
+        "likesCount": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "postId", "postDocId", "authorId", "authorUid", "authorName", "content", "likesCount", "createdAt", "updatedAt"]
+    },
+    "CommentReaction": {
+      "title": "CommentReaction",
+      "description": "Like on a comment",
+      "type": "object",
+      "properties": {
+        "commentId": { "type": "integer" },
+        "commentDocId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["commentId", "commentDocId", "uid", "userId", "createdAt"]
+    },
+    "Connection": {
+      "title": "Connection",
+      "description": "Peer-to-peer connection request or accepted connection",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "requesterId": { "type": "integer" },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "recipientId": { "type": "integer" },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "participantUids": { "type": "array" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "requesterId", "requesterUid", "recipientId", "recipientUid", "participantUids", "status", "createdAt", "updatedAt"]
+    },
+    "Follow": {
+      "title": "Follow",
+      "description": "One-way follow relationship",
+      "type": "object",
+      "properties": {
+        "followerUid": { "type": "string", "maxLength": 128 },
+        "followerId": { "type": "integer" },
+        "followingUid": { "type": "string", "maxLength": 128 },
+        "followingId": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["followerUid", "followerId", "followingUid", "followingId", "createdAt"]
+    },
+    "Block": {
+      "title": "Block",
+      "description": "User block record",
+      "type": "object",
+      "properties": {
+        "blockerUid": { "type": "string", "maxLength": 128 },
+        "blockerId": { "type": "integer" },
+        "blockedUid": { "type": "string", "maxLength": 128 },
+        "blockedId": { "type": "integer" },
+        "reason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["blockerUid", "blockerId", "blockedUid", "blockedId", "createdAt"]
+    },
+    "JobListing": {
+      "title": "JobListing",
+      "description": "Job posting created by an organization",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "organizationDocId": { "type": "string", "maxLength": 128 },
+        "postedByUid": { "type": "string", "maxLength": 128 },
+        "postedById": { "type": "integer" },
+        "title": { "type": "string", "minLength": 2, "maxLength": 160 },
+        "department": { "type": "string", "maxLength": 100 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 12000 },
+        "requirements": { "type": "string", "maxLength": 8000 },
+        "location": { "type": "string", "maxLength": 120 },
+        "country": { "type": "string", "maxLength": 80 },
+        "workArrangement": { "type": "string", "enum": ["remote", "hybrid", "onsite"] },
+        "employmentType": { "type": "string", "enum": ["full-time", "part-time", "contract", "internship"] },
+        "experienceLevel": { "type": "string", "enum": ["entry", "mid", "senior", "executive"] },
+        "salaryRange": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["draft", "published", "paused", "closed", "archived", "moderated"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "organizationDocId", "postedByUid", "postedById", "title", "description", "location", "country", "workArrangement", "employmentType", "experienceLevel", "status", "createdAt", "updatedAt"]
+    },
+    "SavedJob": {
+      "title": "SavedJob",
+      "description": "Bookmarked job posting for a user",
+      "type": "object",
+      "properties": {
+        "jobId": { "type": "integer" },
+        "jobDocId": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["jobId", "jobDocId", "uid", "userId", "createdAt"]
+    },
+    "JobApplication": {
+      "title": "JobApplication",
+      "description": "Candidate job application accessible only to applicant and employer",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "jobId": { "type": "integer" },
+        "jobDocId": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "integer" },
+        "organizationDocId": { "type": "string", "maxLength": 128 },
+        "orgCreatorUid": { "type": "string", "maxLength": 128 },
+        "applicantId": { "type": "integer" },
+        "applicantUid": { "type": "string", "maxLength": 128 },
+        "applicantName": { "type": "string", "maxLength": 120 },
+        "applicantHeadline": { "type": "string", "maxLength": 220 },
+        "coverLetter": { "type": "string", "maxLength": 10000 },
+        "stage": { "type": "string", "enum": ["submitted", "screening", "shortlisted", "interview", "offer", "hired", "rejected", "withdrawn"] },
+        "employerNotes": { "type": "string", "maxLength": 4000 },
+        "history": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "jobId", "jobDocId", "organizationId", "organizationDocId", "orgCreatorUid", "applicantId", "applicantUid", "stage", "createdAt", "updatedAt"]
+    },
+    "Interview": {
+      "title": "Interview",
+      "description": "Scheduled job interview shared between applicant and employer",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "organizationDocId": { "type": "string", "maxLength": 128 },
+        "applicationId": { "type": "integer" },
+        "applicationDocId": { "type": "string", "maxLength": 128 },
+        "applicantId": { "type": "integer" },
+        "applicantUid": { "type": "string", "maxLength": 128 },
+        "orgCreatorUid": { "type": "string", "maxLength": 128 },
+        "scheduledByUid": { "type": "string", "maxLength": 128 },
+        "interviewType": { "type": "string", "enum": ["video", "in_person", "phone"] },
+        "scheduledAt": { "type": "string", "maxLength": 80 },
+        "locationOrLink": { "type": "string", "maxLength": 500 },
+        "notes": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["scheduled", "completed", "cancelled"] },
+        "feedback": { "type": "string", "maxLength": 2000 },
+        "outcome": { "type": "string", "enum": ["pending", "pass", "hold", "reject"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "organizationDocId", "applicationId", "applicationDocId", "applicantId", "applicantUid", "orgCreatorUid", "scheduledByUid", "interviewType", "scheduledAt", "status", "outcome", "createdAt", "updatedAt"]
+    },
+    "TalentPool": {
+      "title": "TalentPool",
+      "description": "Employer-managed talent pipeline",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "organizationId": { "type": "integer" },
+        "organizationDocId": { "type": "string", "maxLength": 128 },
+        "orgCreatorUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "description": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "organizationId", "organizationDocId", "orgCreatorUid", "name", "createdAt"]
+    },
+    "TalentPoolMember": {
+      "title": "TalentPoolMember",
+      "description": "Candidate saved inside an employer talent pool",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "poolId": { "type": "integer" },
+        "poolDocId": { "type": "string", "maxLength": 128 },
+        "organizationId": { "type": "integer" },
+        "orgCreatorUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "notes": { "type": "string", "maxLength": 1000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "poolId", "poolDocId", "organizationId", "orgCreatorUid", "userId", "userUid", "createdAt"]
+    },
+    "CvDocument": {
+      "title": "CvDocument",
+      "description": "Owner-private CV document metadata and extracted text",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "fileName": { "type": "string", "maxLength": 240 },
+        "mimeType": { "type": "string", "maxLength": 120 },
+        "fileSize": { "type": "integer" },
+        "extractedText": { "type": "string", "maxLength": 80000 },
+        "isPrimary": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "userId", "title", "fileName", "mimeType", "fileSize", "isPrimary", "createdAt", "updatedAt"]
+    },
+    "CvVersion": {
+      "title": "CvVersion",
+      "description": "Structured CV builder version owned by user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "template": { "type": "string", "enum": ["executive", "modern", "civic"] },
+        "data": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "userId", "title", "template", "data", "createdAt", "updatedAt"]
+    },
+    "CvAnalysis": {
+      "title": "CvAnalysis",
+      "description": "Saved AI job match & CV analysis owned by user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "matchScore": { "type": "integer" },
+        "targetJobTitle": { "type": "string", "maxLength": 160 },
+        "jobDescription": { "type": "string", "maxLength": 12000 },
+        "summary": { "type": "string", "maxLength": 4000 },
+        "strengths": { "type": "array" },
+        "weaknesses": { "type": "array" },
+        "recommendations": { "type": "array" },
+        "tailoredBullets": { "type": "array" },
+        "matchNotes": { "type": "string", "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "userId", "matchScore", "targetJobTitle", "summary", "createdAt"]
+    },
+    "AiDocument": {
+      "title": "AiDocument",
+      "description": "Saved AI-generated career document owned by user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "docType": { "type": "string", "enum": ["cover_letter", "career_guidance", "bio", "document"] },
+        "title": { "type": "string", "maxLength": 180 },
+        "targetRole": { "type": "string", "maxLength": 160 },
+        "content": { "type": "string", "maxLength": 20000 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "userId", "docType", "title", "content", "createdAt", "updatedAt"]
+    },
+    "CoachThread": {
+      "title": "CoachThread",
+      "description": "AI Career Coach conversation thread owned by user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "title": { "type": "string", "maxLength": 160 },
+        "focusArea": { "type": "string", "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "userId", "title", "focusArea", "createdAt", "updatedAt"]
+    },
+    "CoachMessage": {
+      "title": "CoachMessage",
+      "description": "Message within an AI Career Coach thread owned by user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "threadId": { "type": "integer" },
+        "threadDocId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "role": { "type": "string", "enum": ["user", "assistant"] },
+        "text": { "type": "string", "maxLength": 15000 },
+        "actionSteps": { "type": "array" },
+        "suggestedPrompts": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "threadId", "threadDocId", "ownerUid", "userId", "role", "text", "createdAt"]
+    },
+    "AiInterviewSession": {
+      "title": "AiInterviewSession",
+      "description": "AI mock interview practice session owned by user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "targetRole": { "type": "string", "maxLength": 160 },
+        "experienceLevel": { "type": "string", "maxLength": 40 },
+        "questions": { "type": "array" },
+        "overallFeedback": { "type": "string", "maxLength": 6000 },
+        "status": { "type": "string", "enum": ["active", "completed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "userId", "targetRole", "experienceLevel", "questions", "status", "createdAt", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Direct messaging conversation between two participants",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "participantUids": { "type": "array" },
+        "participantIds": { "type": "array" },
+        "acceptedByUids": { "type": "array" },
+        "isRequest": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "participantUids", "participantIds", "acceptedByUids", "isRequest", "createdAt", "updatedAt"]
+    },
+    "DirectMessage": {
+      "title": "DirectMessage",
+      "description": "Message sent inside a direct conversation",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "conversationId": { "type": "integer" },
+        "conversationDocId": { "type": "string", "maxLength": 128 },
+        "participantUids": { "type": "array" },
+        "senderId": { "type": "integer" },
+        "senderUid": { "type": "string", "maxLength": 128 },
+        "content": { "type": "string", "minLength": 1, "maxLength": 4000 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "conversationId", "conversationDocId", "participantUids", "senderId", "senderUid", "content", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app notification delivered to a recipient user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "userId": { "type": "integer" },
+        "recipientUid": { "type": "string", "maxLength": 128 },
+        "actorId": { "type": "integer" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "maxLength": 60 },
+        "title": { "type": "string", "maxLength": 200 },
+        "body": { "type": "string", "maxLength": 1000 },
+        "linkTab": { "type": "string", "maxLength": 40 },
+        "read": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "recipientUid", "actorId", "actorUid", "type", "title", "read", "createdAt"]
+    },
+    "ModerationReport": {
+      "title": "ModerationReport",
+      "description": "User moderation report reviewed by admins",
+      "type": "object",
+      "properties": {
+        "id": { "type": "integer" },
+        "reporterId": { "type": "integer" },
+        "reporterUid": { "type": "string", "maxLength": 128 },
+        "targetType": { "type": "string", "enum": ["post", "comment", "user", "job", "organization", "message"] },
+        "targetId": { "type": "integer" },
+        "reason": { "type": "string", "minLength": 2, "maxLength": 200 },
+        "details": { "type": "string", "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "resolved", "dismissed"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "reporterId", "reporterUid", "targetType", "targetId", "reason", "status", "createdAt", "updatedAt"]
+    },
+    "TrendingKeyword": {
+      "title": "TrendingKeyword",
+      "description": "Aggregated search keyword frequency",
+      "type": "object",
+      "properties": {
+        "keyword": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "category": { "type": "string", "maxLength": 40 },
+        "count": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["keyword", "category", "count", "updatedAt"]
+    },
+    "EmailLookupEntry": {
+      "title": "EmailLookupEntry",
+      "description": "Zero-PII SHA-256 email hash directory entry for exact colleague invites",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "integer" },
+        "fullName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "userId", "fullName", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/emailLookup/{emailHash}": {
+      "schema": { "$ref": "#/entities/EmailLookupEntry" },
+      "description": "Zero-PII email hash lookup for exact organization member invitation"
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Private user account documents keyed by Firebase Auth UID"
+    },
+    "/profiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public/connections/private member professional profiles"
+    },
+    "/organizations/{orgId}": {
+      "schema": { "$ref": "#/entities/Organization" },
+      "description": "Employer organizations"
+    },
+    "/orgMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/OrgMember" },
+      "description": "Organization membership records"
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/FeedPost" },
+      "description": "Community feed posts"
+    },
+    "/postReactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/PostReaction" },
+      "description": "User reactions on feed posts"
+    },
+    "/savedPosts/{saveId}": {
+      "schema": { "$ref": "#/entities/SavedPost" },
+      "description": "User bookmarked feed posts"
+    },
+    "/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/PostComment" },
+      "description": "Comments on feed posts"
+    },
+    "/commentReactions/{reactionId}": {
+      "schema": { "$ref": "#/entities/CommentReaction" },
+      "description": "Likes on comments"
+    },
+    "/connections/{connId}": {
+      "schema": { "$ref": "#/entities/Connection" },
+      "description": "Member connection requests and accepted links"
+    },
+    "/follows/{followId}": {
+      "schema": { "$ref": "#/entities/Follow" },
+      "description": "Member follow relationships"
+    },
+    "/blocks/{blockId}": {
+      "schema": { "$ref": "#/entities/Block" },
+      "description": "User block records"
+    },
+    "/jobs/{jobId}": {
+      "schema": { "$ref": "#/entities/JobListing" },
+      "description": "Published and draft job listings"
+    },
+    "/savedJobs/{saveId}": {
+      "schema": { "$ref": "#/entities/SavedJob" },
+      "description": "User saved job listings"
+    },
+    "/jobApplications/{appId}": {
+      "schema": { "$ref": "#/entities/JobApplication" },
+      "description": "Job applications isolated to applicant and organization creator"
+    },
+    "/interviews/{interviewId}": {
+      "schema": { "$ref": "#/entities/Interview" },
+      "description": "Scheduled interviews isolated to applicant and employer"
+    },
+    "/talentPools/{poolId}": {
+      "schema": { "$ref": "#/entities/TalentPool" },
+      "description": "Employer-managed candidate talent pools"
+    },
+    "/talentPoolMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/TalentPoolMember" },
+      "description": "Candidates inside employer talent pools"
+    },
+    "/cvDocuments/{cvId}": {
+      "schema": { "$ref": "#/entities/CvDocument" },
+      "description": "Owner-private CV vault documents"
+    },
+    "/cvVersions/{versionId}": {
+      "schema": { "$ref": "#/entities/CvVersion" },
+      "description": "Owner-private structured CV builder versions"
+    },
+    "/cvAnalyses/{analysisId}": {
+      "schema": { "$ref": "#/entities/CvAnalysis" },
+      "description": "Owner-private CV match analyses"
+    },
+    "/aiDocuments/{docId}": {
+      "schema": { "$ref": "#/entities/AiDocument" },
+      "description": "Owner-private AI cover letters and career docs"
+    },
+    "/coachThreads/{threadId}": {
+      "schema": { "$ref": "#/entities/CoachThread" },
+      "description": "Owner-private AI coach threads"
+    },
+    "/coachMessages/{msgId}": {
+      "schema": { "$ref": "#/entities/CoachMessage" },
+      "description": "Owner-private AI coach thread messages"
+    },
+    "/aiInterviewSessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/AiInterviewSession" },
+      "description": "Owner-private mock interview practice sessions"
+    },
+    "/conversations/{convId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Direct messaging conversations restricted to participants"
+    },
+    "/messages/{msgId}": {
+      "schema": { "$ref": "#/entities/DirectMessage" },
+      "description": "Direct messages restricted to conversation participants"
+    },
+    "/notifications/{notifId}": {
+      "schema": { "$ref": "#/entities/Notification" },
+      "description": "In-app notifications restricted to recipient"
+    },
+    "/reports/{reportId}": {
+      "schema": { "$ref": "#/entities/ModerationReport" },
+      "description": "Moderation reports accessible to reporter or admin"
+    },
+    "/trendingKeywords/{kwId}": {
+      "schema": { "$ref": "#/entities/TrendingKeyword" },
+      "description": "Global search trending keywords"
+    }
+  }
+}

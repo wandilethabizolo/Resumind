@@ -1,11 +1,12 @@
 {
-  "projectId": "ace-cycle-vk6n5",
-  "appId": "1:20147870477:web:8db4cc18c65bb065efae44",
-  "apiKey": "AIzaSyDBgfD6o5ToUtpx-iRjaOGuRvDEGJ2ujMI",
-  "authDomain": "ace-cycle-vk6n5.firebaseapp.com",
-  "storageBucket": "ace-cycle-vk6n5.firebasestorage.app",
-  "messagingSenderId": "20147870477",
+  "projectId": "resumind-7d057",
+  "appId": "1:218767129130:web:fc6947fbfadc89a16ca153",
+  "apiKey": "AIzaSyCAq0E3frLHCeJ_R0pb3GjydxxOMyYTJOU",
+  "authDomain": "resumind-7d057.firebaseapp.com",
+  "firestoreDatabaseId": "ai-studio-5c0e3569-e9d7-4589-a8db-3e481ef8cec1",
+  "storageBucket": "resumind-7d057.firebasestorage.app",
+  "messagingSenderId": "218767129130",
   "measurementId": "",
-  "oAuthClientId": "20147870477-0b3okr0dtndk33t0nvcdi0ljsoptru8n.apps.googleusercontent.com",
+  "oAuthClientId": "218767129130-lji4kd8mg28bk22t1j9n9g64j8f3pl5v.apps.googleusercontent.com",
   "recaptchaSiteKey": ""
 }

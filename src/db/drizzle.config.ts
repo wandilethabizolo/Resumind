@@ -1,24 +1,74 @@
-import { defineConfig } from 'drizzle-kit';
+import { defineConfig, type Config } from 'drizzle-kit';
 import * as dotenv from 'dotenv';
 
 dotenv.config();
 
-const sqlHost = process.env.SQL_HOST;
-const sqlDbName = process.env.SQL_DB_NAME;
-const user = process.env.SQL_ADMIN_USER;
-const password = process.env.SQL_ADMIN_PASSWORD;
+type PgCredentials = Extract<Config, { dialect: 'postgresql' }>['dbCredentials'];
 
-if (!sqlHost) {
-  throw new Error('SQL_HOST must be set in environment variables.');
+function isLocalHostname(hostname: string): boolean {
+  return (
+    hostname === 'localhost' ||
+    hostname === '127.0.0.1' ||
+    hostname === '::1' ||
+    hostname.startsWith('/')
+  );
 }
-if (!sqlDbName) {
-  throw new Error('SQL_DB_NAME must be set in environment variables.');
-}
-if (!user) {
-  throw new Error('SQL_ADMIN_USER must be set in environment variables.');
-}
-if (!password) {
-  throw new Error('SQL_ADMIN_PASSWORD must be set in environment variables.');
+
+function resolveMigrationCredentials(): PgCredentials {
+  // Prefer dedicated direct URL for migrations, falling back to runtime DATABASE_URL.
+  const migrationUrl = (
+    process.env.DIRECT_URL ||
+    process.env.MIGRATION_DATABASE_URL ||
+    process.env.DATABASE_URL ||
+    ''
+  ).trim();
+
+  if (migrationUrl) {
+    const parsed = new URL(migrationUrl);
+    const hostname = parsed.hostname;
+    const port = parsed.port ? Number(parsed.port) : 5432;
+    const database = parsed.pathname.replace(/^\//, '') || 'postgres';
+    const sslMode = (parsed.searchParams.get('sslmode') || '').toLowerCase();
+    const envSsl = (process.env.DATABASE_SSL || '').trim().toLowerCase();
+    const useSsl =
+      envSsl !== 'false' &&
+      sslMode !== 'disable' &&
+      (envSsl === 'true' ||
+        sslMode === 'require' ||
+        sslMode === 'verify-ca' ||
+        sslMode === 'verify-full' ||
+        !isLocalHostname(hostname));
+
+    return {
+      host: hostname,
+      port: Number.isFinite(port) ? port : 5432,
+      user: decodeURIComponent(parsed.username),
+      password: decodeURIComponent(parsed.password),
+      database,
+      ssl: useSsl
+        ? { rejectUnauthorized: process.env.DATABASE_SSL_REJECT_UNAUTHORIZED === 'true' }
+        : false,
+    };
+  }
+
+  const sqlHost = (process.env.SQL_HOST || '').trim();
+  const sqlDbName = (process.env.SQL_DB_NAME || '').trim();
+  const user = (process.env.SQL_ADMIN_USER || '').trim();
+  const password = process.env.SQL_ADMIN_PASSWORD || '';
+
+  if (sqlHost && sqlDbName && user && password) {
+    return {
+      host: sqlHost,
+      user,
+      password,
+      database: sqlDbName,
+      ssl: false,
+    };
+  }
+
+  throw new Error(
+    'Database migration credentials are not configured. Set DIRECT_URL or DATABASE_URL (or legacy SQL_HOST, SQL_DB_NAME, SQL_ADMIN_USER, SQL_ADMIN_PASSWORD).'
+  );
 }
 
 export default defineConfig({
@@ -26,12 +76,12 @@ export default defineConfig({
   out: './drizzle',
   dialect: 'postgresql',
   schemaFilter: ['public'],
-  dbCredentials: {
-    host: sqlHost,
-    user: user,
-    password: password,
-    database: sqlDbName,
-    ssl: false,
+  entities: {
+    roles: {
+      provider: 'supabase',
+    },
   },
+  dbCredentials: resolveMigrationCredentials(),
   verbose: true,
 });
+

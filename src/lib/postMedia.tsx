@@ -109,7 +109,7 @@ export const AuthenticatedPostVideo: React.FC<{
 
   return (
     <div
-      className={`relative mt-3 overflow-hidden rounded-lg border border-slate-200 bg-slate-950 dark:border-slate-800 ${className}`}
+      className={`relative mt-3 overflow-hidden rounded-lg border border-[#E2E8F0] bg-[#0B1220] dark:border-[#293548] ${className}`}
     >
       {durationLabel && (
         <span className="pointer-events-none absolute right-2.5 top-2.5 z-10 inline-flex items-center gap-1 rounded-md bg-slate-950/75 px-2 py-0.5 font-mono text-[11px] font-medium text-white tabular-nums backdrop-blur-xs">
@@ -181,7 +181,7 @@ async function downloadPostAsCardPng(post: FeedPost) {
   const mctx = measureCanvas.getContext('2d');
   if (!mctx) return;
 
-  mctx.font = '400 28px Inter, system-ui, -apple-system, sans-serif';
+  mctx.font = '400 28px "DM Sans", system-ui, -apple-system, sans-serif';
   const wrappedLines = wrapCanvasLines(mctx, post.content, contentWidth).slice(0, 26);
 
   let loadedImg: HTMLImageElement | null = null;
@@ -218,19 +218,19 @@ async function downloadPostAsCardPng(post: FeedPost) {
   ctx.fillRect(0, 0, width, totalHeight);
 
   // Subtle top accent bar
-  ctx.fillStyle = '#0F5C4D';
+  ctx.fillStyle = '#2563EB';
   ctx.fillRect(0, 0, width, 10);
 
   // Avatar circle
   const avatarCenterX = padding + 34;
   const avatarCenterY = padding + 42;
-  ctx.fillStyle = '#0F5C4D';
+  ctx.fillStyle = '#2563EB';
   ctx.beginPath();
   ctx.arc(avatarCenterX, avatarCenterY, 34, 0, Math.PI * 2);
   ctx.fill();
 
   ctx.fillStyle = '#FFFFFF';
-  ctx.font = '700 28px Inter, system-ui, -apple-system, sans-serif';
+  ctx.font = '700 28px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(post.authorName.charAt(0).toUpperCase(), avatarCenterX, avatarCenterY);
@@ -239,11 +239,11 @@ async function downloadPostAsCardPng(post: FeedPost) {
   ctx.textAlign = 'left';
   ctx.textBaseline = 'alphabetic';
   ctx.fillStyle = '#0F172A';
-  ctx.font = '700 28px Inter, system-ui, -apple-system, sans-serif';
+  ctx.font = '700 28px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
   ctx.fillText(post.authorName, padding + 88, padding + 36);
 
   ctx.fillStyle = '#64748B';
-  ctx.font = '400 21px Inter, system-ui, -apple-system, sans-serif';
+  ctx.font = '400 21px "DM Sans", system-ui, -apple-system, sans-serif';
   const metaLine = [
     post.authorHeadline || 'ResuMind Member',
     post.topic,
@@ -256,7 +256,7 @@ async function downloadPostAsCardPng(post: FeedPost) {
   // Post body text
   let cursorY = padding + headerHeight + 16;
   ctx.fillStyle = '#1E293B';
-  ctx.font = '400 28px Inter, system-ui, -apple-system, sans-serif';
+  ctx.font = '400 28px "DM Sans", system-ui, -apple-system, sans-serif';
   for (const line of wrappedLines) {
     if (line) {
       ctx.fillText(line, padding, cursorY);
@@ -280,12 +280,12 @@ async function downloadPostAsCardPng(post: FeedPost) {
   ctx.lineTo(width - padding, footerY - 36);
   ctx.stroke();
 
-  ctx.fillStyle = '#0F5C4D';
-  ctx.font = '700 22px Inter, system-ui, -apple-system, sans-serif';
+  ctx.fillStyle = '#2563EB';
+  ctx.font = '700 22px "Plus Jakarta Sans", system-ui, -apple-system, sans-serif';
   ctx.fillText('ResuMind', padding, footerY);
 
   ctx.fillStyle = '#64748B';
-  ctx.font = '400 20px Inter, system-ui, -apple-system, sans-serif';
+  ctx.font = '400 20px "DM Sans", system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'right';
   ctx.fillText(
     `${post.reactionCount} reactions  ·  ${post.commentCount} comments`,
@@ -427,12 +427,12 @@ export const PostDownloadMenu: React.FC<{
         title="Download post"
         aria-expanded={open}
         aria-haspopup="menu"
-        className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:px-2.5 sm:text-xs dark:hover:bg-slate-800 ${
+        className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-[#F1F5F9] focus-visible:outline-2 focus-visible:outline-[#2563EB] sm:px-2.5 sm:text-xs dark:hover:bg-[#1C293E] dark:focus-visible:outline-[#60A5FA] ${
           fullWidth ? 'w-full' : ''
         } ${
           statusLabel === 'Saved'
-            ? 'text-[#0F5C4D] dark:text-emerald-400'
-            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+            ? 'text-[#2563EB] dark:text-[#60A5FA]'
+            : 'text-slate-600 hover:text-[#0F172A] dark:text-slate-400 dark:hover:text-[#F1F5F9]'
         }`}
       >
         {statusLabel === 'Saved' ? (
@@ -446,16 +446,16 @@ export const PostDownloadMenu: React.FC<{
       {open && (
         <div
           role="menu"
-          className={`absolute bottom-full ${menuPosClass} z-30 mb-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900`}
+          className={`absolute bottom-full ${menuPosClass} z-30 mb-2 w-52 overflow-hidden rounded-xl border border-[#E2E8F0] bg-white py-1 shadow-xl dark:border-[#293548] dark:bg-[#151F30]`}
         >
           {post.videoUrl && (
             <button
               type="button"
               role="menuitem"
               onClick={handleDownloadVideo}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
             >
-              <Film className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+              <Film className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
               Download Video
             </button>
           )}
@@ -464,9 +464,9 @@ export const PostDownloadMenu: React.FC<{
               type="button"
               role="menuitem"
               onClick={handleDownloadImage}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
             >
-              <ImageIcon className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+              <ImageIcon className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
               Download Image
             </button>
           )}
@@ -474,18 +474,18 @@ export const PostDownloadMenu: React.FC<{
             type="button"
             role="menuitem"
             onClick={handleDownloadCard}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
           >
-            <Download className="h-3.5 w-3.5 text-slate-500" />
+            <Download className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
             Save Post Card (.png)
           </button>
           <button
             type="button"
             role="menuitem"
             onClick={handleDownloadText}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
           >
-            <FileText className="h-3.5 w-3.5 text-slate-500" />
+            <FileText className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
             Save Text (.txt)
           </button>
         </div>
@@ -586,12 +586,12 @@ export const PostShareMenu: React.FC<{
         title="Share post"
         aria-expanded={open}
         aria-haspopup="menu"
-        className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:px-2.5 sm:text-xs dark:hover:bg-slate-800 ${
+        className={`inline-flex h-8 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11px] font-medium transition-colors hover:bg-[#F1F5F9] focus-visible:outline-2 focus-visible:outline-[#2563EB] sm:px-2.5 sm:text-xs dark:hover:bg-[#1C293E] dark:focus-visible:outline-[#60A5FA] ${
           fullWidth ? 'w-full' : ''
         } ${
           feedback
-            ? 'text-[#0F5C4D] dark:text-emerald-400'
-            : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+            ? 'text-[#2563EB] dark:text-[#60A5FA]'
+            : 'text-slate-600 hover:text-[#0F172A] dark:text-slate-400 dark:hover:text-[#F1F5F9]'
         }`}
       >
         {feedback ? (
@@ -605,15 +605,15 @@ export const PostShareMenu: React.FC<{
       {open && (
         <div
           role="menu"
-          className={`absolute bottom-full ${menuPosClass} z-30 mb-2 w-52 overflow-hidden rounded-xl border border-slate-200 bg-white py-1 shadow-xl dark:border-slate-700 dark:bg-slate-900`}
+          className={`absolute bottom-full ${menuPosClass} z-30 mb-2 w-52 overflow-hidden rounded-xl border border-[#E2E8F0] bg-white py-1 shadow-xl dark:border-[#293548] dark:bg-[#151F30]`}
         >
           <button
             type="button"
             role="menuitem"
             onClick={handleNativeShare}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
           >
-            <Share2 className="h-3.5 w-3.5 text-[#0F5C4D] dark:text-emerald-400" />
+            <Share2 className="h-3.5 w-3.5 text-[#2563EB] dark:text-[#60A5FA]" />
             Share via Apps / Device
           </button>
           {onRepost && (
@@ -621,9 +621,9 @@ export const PostShareMenu: React.FC<{
               type="button"
               role="menuitem"
               onClick={handleRepostClick}
-              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+              className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
             >
-              <Repeat2 className="h-3.5 w-3.5 text-slate-500" />
+              <Repeat2 className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
               Repost to Feed
             </button>
           )}
@@ -631,9 +631,9 @@ export const PostShareMenu: React.FC<{
             type="button"
             role="menuitem"
             onClick={handleCopyLink}
-            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-slate-700 hover:bg-slate-50 dark:text-slate-200 dark:hover:bg-slate-800"
+            className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs font-medium text-[#0F172A] hover:bg-[#F8FAFC] dark:text-[#F1F5F9] dark:hover:bg-[#1C293E]"
           >
-            <Copy className="h-3.5 w-3.5 text-slate-500" />
+            <Copy className="h-3.5 w-3.5 text-slate-500 dark:text-slate-400" />
             Copy Link & Text
           </button>
         </div>

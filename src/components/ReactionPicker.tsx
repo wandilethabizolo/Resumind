@@ -410,7 +410,7 @@ export const PostReactionButton: React.FC<{
           aria-label="Choose a reaction"
           onMouseEnter={cancelClose}
           onMouseLeave={scheduleClose}
-          className="absolute bottom-full left-0 z-30 mb-2 flex w-max max-w-[calc(100vw-2rem)] flex-row flex-nowrap items-center gap-0.5 overflow-x-auto rounded-full border border-slate-200 bg-white px-2 py-1.5 shadow-xl sm:gap-1.5 sm:overflow-visible sm:px-2.5 sm:py-2 dark:border-slate-700 dark:bg-slate-900"
+          className="absolute bottom-full left-0 z-30 mb-2 flex w-max max-w-[calc(100vw-2rem)] flex-row flex-nowrap items-center gap-0.5 overflow-x-auto rounded-full border border-[#E2E8F0] bg-white px-2 py-1.5 shadow-xl sm:gap-1.5 sm:overflow-visible sm:px-2.5 sm:py-2 dark:border-[#293548] dark:bg-[#151F30]"
         >
           {REACTION_LIST.map((item) => {
             const isSelected = normalized === item.type;
@@ -424,8 +424,8 @@ export const PostReactionButton: React.FC<{
                 }}
                 title={item.label}
                 aria-label={item.label}
-                className={`group relative flex shrink-0 flex-col items-center rounded-full p-0.5 transition-transform duration-150 hover:-translate-y-1 hover:scale-115 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:p-1 ${
-                  isSelected ? `ring-2 ${item.ringClass} bg-slate-50 dark:bg-slate-800` : ''
+                className={`group relative flex shrink-0 flex-col items-center rounded-full p-0.5 transition-transform duration-150 hover:-translate-y-1 hover:scale-115 focus-visible:outline-2 focus-visible:outline-[#2563EB] dark:focus-visible:outline-[#60A5FA] sm:p-1 ${
+                  isSelected ? `ring-2 ${item.ringClass} bg-[#F8FAFC] dark:bg-[#1C293E]` : ''
                 }`}
               >
                 <ReactionIcon
@@ -433,7 +433,7 @@ export const PostReactionButton: React.FC<{
                   size={32}
                   className="h-7 w-7 drop-shadow-xs sm:h-8 sm:w-8"
                 />
-                <span className="pointer-events-none absolute -top-7 rounded-md bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 whitespace-nowrap dark:bg-slate-100 dark:text-slate-900">
+                <span className="pointer-events-none absolute -top-7 rounded-md bg-[#0F172A] px-1.5 py-0.5 text-[10px] font-semibold text-white opacity-0 shadow-sm transition-opacity group-hover:opacity-100 whitespace-nowrap dark:bg-[#F1F5F9] dark:text-[#0B1220]">
                   {item.label}
                 </span>
               </button>
@@ -443,7 +443,7 @@ export const PostReactionButton: React.FC<{
       )}
 
       <div
-        className={`inline-flex h-8 items-center rounded-lg transition-colors hover:bg-slate-100 dark:hover:bg-slate-800 ${
+        className={`inline-flex h-8 items-center rounded-lg transition-colors hover:bg-[#F1F5F9] dark:hover:bg-[#1C293E] ${
           fullWidth ? 'w-full justify-center' : ''
         }`}
       >
@@ -451,10 +451,10 @@ export const PostReactionButton: React.FC<{
           type="button"
           onClick={() => onReact(normalized ?? 'like')}
           title={activeMeta ? `${activeMeta.label} (${reactionCount})` : 'React to post'}
-          className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-l-lg pl-2 pr-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[#0F5C4D] sm:pl-2.5 sm:text-xs ${
+          className={`inline-flex h-8 items-center gap-1.5 whitespace-nowrap rounded-l-lg pl-2 pr-1 text-[11px] font-medium transition-colors focus-visible:outline-2 focus-visible:outline-[#2563EB] dark:focus-visible:outline-[#60A5FA] sm:pl-2.5 sm:text-xs ${
             activeMeta
               ? activeMeta.colorClass
-              : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white'
+              : 'text-slate-600 hover:text-[#0F172A] dark:text-slate-400 dark:hover:text-[#F1F5F9]'
           }`}
         >
           {activeMeta ? (
@@ -473,7 +473,7 @@ export const PostReactionButton: React.FC<{
           aria-label="Choose emotion reaction"
           aria-expanded={pickerOpen}
           title="More reactions"
-          className="inline-flex h-8 items-center justify-center rounded-r-lg px-1 text-slate-400 transition-colors hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-[#0F5C4D] dark:hover:text-slate-200"
+          className="inline-flex h-8 items-center justify-center rounded-r-lg px-1 text-slate-400 transition-colors hover:text-[#0F172A] focus-visible:outline-2 focus-visible:outline-[#2563EB] dark:hover:text-[#F1F5F9] dark:focus-visible:outline-[#60A5FA]"
         >
           <ChevronUp className={`h-3.5 w-3.5 transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
         </button>
